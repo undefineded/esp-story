@@ -43,6 +43,9 @@ g++ -std=c++17 -pthread -Wall -Wextra -Werror -pedantic \
     -Icomponents/video/include test/versioned_control_test.cpp -o "$test_dir/versioned_control"
 "$test_dir/versioned_control"
 g++ -std=c++17 -Wall -Wextra -Werror -pedantic \
+    -Icomponents/app/include test/virtual_list_test.cpp -o "$test_dir/virtual_list"
+"$test_dir/virtual_list"
+g++ -std=c++17 -Wall -Wextra -Werror -pedantic \
     -Icomponents/audio/include test/audio_run_budget_test.cpp -o "$test_dir/audio_run_budget"
 "$test_dir/audio_run_budget"
 g++ -std=c++17 -pthread -Wall -Wextra -Werror -pedantic \
