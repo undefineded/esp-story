@@ -111,6 +111,7 @@ bash tools/test_video_conversion.sh
 ## 文档导航
 
 - [视频播放与性能指标](docs/idf-video-player.md)、[性能待办](docs/PERFORMANCE-TODO.md)
+- [RAM 精简与视频帧率排查记录](docs/ram-and-video-fps-log.md)：内存精简实测、故事目录树语义、视频内嵌音频卡顿的计数器判别法
 - [视频打不开与内部 RAM 排查记录](docs/video-ram-bugfix-log.md)：列表卡顿、`渲染资源不足` 的内存根因、回归溯源与可复用的排查方法
 - [显示刷新](docs/display-refresh.md)、[主页与插画资源](docs/home-design.md)、[媒体索引](docs/media-index.md)
 - [USB 文件传输](docs/file-transfer-refactor.md)、[PN532 与桌面端](docs/pn532-i2c.md)
