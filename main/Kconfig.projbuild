@@ -61,6 +61,19 @@ menu "StoryBox migration"
         bool "Enable PN532 diagnostic polling on shared I2C"
         depends on STORYBOX_PERIPHERAL_DIAGNOSTICS
         default n
+    config STORYBOX_VIDEO_DIAG
+        bool "Log video/audio throughput counters every 2 s"
+        default n
+        help
+            While a video plays, prints three lines every two seconds:
+              pcm: write calls/blocked/avg/max/frames/realtime
+              video: fb frames/s gap_max copy_max
+              video-ui: draw n avg max gap_avg gap_max present
+            They separate "the panel cannot consume" from "the decoder cannot
+            keep up" from "the audio is starved upstream". See
+            docs/ram-and-video-fps-log.md.
+            Leave it off in product builds: three lines every two seconds over
+            the console disturbs the very timing it measures.
     config STORYBOX_USB_PROTOCOL
         bool "Enable native USB v4 diagnostic protocol"
         depends on ESP_CONSOLE_NONE

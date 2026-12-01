@@ -126,6 +126,31 @@ esp_video_render_err_t writeFb(void*, esp_video_render_fb_t* fb,
     copy_us = static_cast<uint32_t>(esp_timer_get_time() - started);
     if (ok && !first_frame_ms.load())
         first_frame_ms = static_cast<uint32_t>((esp_timer_get_time() - opened_at) / 1000) + 1;
+
+#if CONFIG_STORYBOX_VIDEO_DIAG
+    // The interval between decoded frames tells "the decoder / SD read is
+    // starving us" apart from "the UI cannot draw fast enough". The renderer
+    // resets its rate control once a frame is 3 periods late, so the max gap
+    // here should stay near 1000/fps.
+    static int64_t last_us = 0, report_us = 0;
+    static uint32_t frames = 0, gap_max_us = 0;
+    const int64_t now = esp_timer_get_time();
+    if (last_us) {
+        const auto gap = static_cast<uint32_t>(now - last_us);
+        if (gap > gap_max_us) gap_max_us = gap;
+    }
+    last_us = now;
+    ++frames;
+    if (!report_us) report_us = now;
+    else if (now - report_us >= 2000000) {
+        ESP_LOGI("video", "fb frames=%u/s gap_max=%ums copy_max=%uus",
+                 static_cast<unsigned>(frames / 2), static_cast<unsigned>(gap_max_us / 1000),
+                 static_cast<unsigned>(copy_us.load()));
+        frames = 0;
+        gap_max_us = 0;
+        report_us = now;
+    }
+#endif  // CONFIG_STORYBOX_VIDEO_DIAG
     return ok ? ESP_VIDEO_RENDER_ERR_OK : ESP_VIDEO_RENDER_ERR_FAIL;
 }
 esp_video_render_err_t backendDeinit(void*) { return ESP_VIDEO_RENDER_ERR_OK; }

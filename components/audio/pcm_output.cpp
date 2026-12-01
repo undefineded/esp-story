@@ -2,9 +2,60 @@
 #include <algorithm>
 #include <limits>
 #include "esp_log.h"
+#include "esp_timer.h"
 namespace Audio {
 namespace {
 constexpr const char* kTag = "pcm";
+
+#if CONFIG_STORYBOX_VIDEO_DIAG
+// Diagnostic counters: how long a caller is parked inside write(), and whether
+// the producer still delivers real-time audio. A healthy pipeline blocks on
+// backpressure (blocked == calls, realtime ~100%); a starved one barely blocks
+// at all and falls below 100% (see docs/ram-and-video-fps-log.md).
+uint32_t s_calls = 0, s_blocked = 0, s_block_max_us = 0;
+uint64_t s_block_total_us = 0;
+uint64_t s_frames = 0;
+int64_t s_report_us = 0;
+constexpr int64_t kBlockUs = 2000;      // below this a write did not wait
+constexpr int64_t kReportUs = 2000000;  // 2 s summary
+
+void account(int64_t elapsed_us, std::size_t frames, uint32_t rate) {
+    ++s_calls;
+    s_frames += frames;
+    if (elapsed_us >= kBlockUs) {
+        ++s_blocked;
+        s_block_total_us += static_cast<uint64_t>(elapsed_us);
+        if (elapsed_us > s_block_max_us) s_block_max_us = static_cast<uint32_t>(elapsed_us);
+    }
+    const int64_t now = esp_timer_get_time();
+    if (!s_report_us) { s_report_us = now; return; }
+    if (now - s_report_us < kReportUs) return;
+    if (s_calls) {
+        // realtime = delivered audio seconds / wall seconds. Below ~95% the
+        // pipeline is starving the I2S ring, which is what a "stutter" sounds
+        // like: auto_clear fills the gaps with silence.
+        const auto window_us = static_cast<uint64_t>(now - s_report_us);
+        const auto audio_us = rate ? s_frames * 1000000ULL / rate : 0ULL;
+        ESP_LOGI(kTag, "write calls=%u blocked=%u avg=%ums max=%ums frames=%llu realtime=%llu%%",
+                 static_cast<unsigned>(s_calls), static_cast<unsigned>(s_blocked),
+                 static_cast<unsigned>(s_blocked ? s_block_total_us / s_blocked / 1000 : 0),
+                 static_cast<unsigned>(s_block_max_us / 1000),
+                 static_cast<unsigned long long>(s_frames),
+                 static_cast<unsigned long long>(window_us ? audio_us * 100 / window_us : 0));
+    }
+    s_calls = s_blocked = s_block_max_us = 0;
+    s_block_total_us = 0;
+    s_frames = 0;
+    s_report_us = now;
+}
+
+struct WriteTimer {
+    int64_t started = esp_timer_get_time();
+    const std::size_t& bytes;
+    uint32_t rate = 0;
+    ~WriteTimer() { account(esp_timer_get_time() - started, bytes / 4, rate); }
+};
+#endif  // CONFIG_STORYBOX_VIDEO_DIAG
 }
 PcmOutput::~PcmOutput() { stop(); }
 esp_err_t PcmOutput::begin(uint32_t sample_rate, uint32_t total_frames) {
@@ -49,11 +100,15 @@ esp_err_t PcmOutput::begin(uint32_t sample_rate, uint32_t total_frames) {
         return result;
     }
     capacity_ = total_frames;
+    rate_ = sample_rate;
     enabled_ = true;
     return ESP_OK;
 }
 esp_err_t PcmOutput::write(const int16_t* samples, std::size_t frames,
                          std::size_t& written, uint32_t timeout_ms) {
+#if CONFIG_STORYBOX_VIDEO_DIAG
+    WriteTimer timer{esp_timer_get_time(), written, rate_};
+#endif
     written = 0;
     if (!enabled_) return ESP_ERR_INVALID_STATE;
     if ((!samples && frames) || frames > std::numeric_limits<std::size_t>::max() / 4)

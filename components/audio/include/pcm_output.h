@@ -30,6 +30,7 @@ public:
 private:
     i2s_chan_handle_t channel_ = nullptr;
     uint32_t capacity_ = 0;
+    uint32_t rate_ = 0;
     bool enabled_ = false;
 };
 }
