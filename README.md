@@ -32,6 +32,8 @@
 
 逐脚核对、I2C 地址和待实机确认项见 [rev20261126 引脚表](docs/hardware/rev20261126-pinmap.md)。旧板的编码器、霍尔、GPIO38 功放使能等配置只保留在 `legacy` 档案中。板型与引脚定义在 [components/board/include/board_pins.h](components/board/include/board_pins.h)，不要再从 `src/config.h` 推断新板接线。
 
+**不要把 `legacy` 构建烧到新板**：GPIO14/15/21 在新板分别是 SD_DAT1、功放 SD_MODE 和唤醒键，旧固件会把它们当作编码器和按键驱动，可能干扰 SD 与功放。
+
 ## 构建与烧录
 
 安装并启用 **ESP-IDF 5.5.3**，依照乐鑫的安装说明配置工具链和环境。首次构建需要访问组件注册表及 LovyanGFX Git 仓库；版本由 [main/idf_component.yml](main/idf_component.yml) 和 `dependencies.lock` 固定。

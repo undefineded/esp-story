@@ -33,15 +33,15 @@
 | 11 | `SD_CMD` | SD CMD | 10 k 上拉 |
 | 12 | `SD_CLK` | SD CLK | |
 | 13 | `SD_DAT0` | SD DAT0 | 10 k 上拉 |
-| 14 | `SD_DAT1` | SD DAT1 | 旧板的编码器 A |
+| 14 | `SD_DAT1` | SD DAT1 | 10 k 上拉；旧板的编码器 A |
 | 15 | `MAX_SD` | MAX98357A SD_MODE | 10 k 下拉，默认静音 |
 | 16 | `MAX_BCLK` | I2S BCLK | 功放与麦克风共用 |
 | 17 | `MAX_LRCLK` | I2S WS | 功放与麦克风共用 |
 | 18 | `MAX_DIN` | I2S DOUT → 功放 | |
 | 19 / 20 | `D-` / `D+` | USB | |
 | 21 | `WAKE` | SW8 唤醒键 | 47 k 上拉，按下拉低；RTC GPIO |
-| 38 | `SD_DAT2` | SD DAT2 | 旧板的功放使能 |
-| 39 | `IRQ` | PN532 IRQ | 10 k 下拉；固件仍用 RDY 轮询 |
+| 38 | `SD_DAT2` | SD DAT2 | 10 k 上拉；旧板的功放使能 |
+| 39 | `IRQ` | PN532 IRQ | R67 未贴（NC），IRQ 悬空；固件仍用 RDY 轮询 |
 | 40 / 41 | — | 未连接 | 旧板霍尔/编码器相关，禁止沿用 |
 | 42 | `POWER_1` | U10 EN（受控 3V3） | 100 k 下拉，启动必须先拉高 |
 | 47 | `MIC_DATA` | ICS-43434 SD | 100 k 下拉至 GND |
