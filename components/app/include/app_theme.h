@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 #include "LovyanGFX.hpp"
 
@@ -43,6 +44,9 @@ uint16_t topBarColor();
 
 // UTF-8 safe truncation with an ellipsis, sized by rendered width.
 void fitText(lgfx::LGFXBase& g, const char* text, int max_width, char* out, std::size_t capacity);
+// Same, for a borrowed view that is not guaranteed to be NUL terminated
+// (catalog titles are read straight out of an immutable snapshot).
+void fitText(lgfx::LGFXBase& g, std::string_view text, int max_width, char* out, std::size_t capacity);
 
 // Brand smiley: yellow face on the current top bar.
 void drawSmileFace(lgfx::LGFXBase& g, int cx, int cy, int radius);

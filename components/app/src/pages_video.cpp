@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <cstdio>
+#include <memory>
+#include <optional>
 #include <string>
-#include <vector>
+#include <string_view>
 
 #include "app_context.h"
 #include "app_page.h"
@@ -14,11 +16,12 @@
 #include "fonts.h"
 #include "sd_volume.h"
 #include "video_library.h"
+#include "virtual_list.h"
 
 namespace App {
 namespace {
 
-constexpr int kVisibleRows = 4;
+constexpr int kVisibleRows = UI::VirtualList::kVisibleRows;
 constexpr int kListRowY = 36;
 constexpr int kListRowHeight = 42;
 constexpr int kVideoWidth = 320;
@@ -31,6 +34,9 @@ constexpr int kVideoHeight = 240;
 // too narrow to crop) keeps the plain blit.
 constexpr int kBandRows = 8;
 constexpr int kProbeFrames = 24;
+// Kept in internal RAM on purpose: it is a per-frame staging buffer that the
+// display path reads 320 pixels at a time, and a PSRAM round trip here measured
+// slower than the 5 KiB it would free.
 uint16_t s_band[kVideoWidth * kBandRows];
 
 uint32_t nowMs() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
@@ -117,6 +123,49 @@ void iconFolder(lgfx::LGFXBase& g, int x, int y, uint16_t color) {
     g.drawRoundRect(x, y + 5, 22, 15, 3, c.ink);
 }
 
+// Rows of the video browser: the root shows one row per folder followed by the
+// clips that sit directly in /video; a folder shows its own clips. Both cases
+// resolve to an entry index, so no row copies a name.
+class VideoSource final : public UI::ListSource {
+public:
+    VideoSource(Video::CatalogPtr catalog, int folder)
+        : catalog_(std::move(catalog)), folder_(folder) {}
+    UI::Index count() const noexcept override {
+        if (!catalog_) return 0;
+        if (folder_ >= 0) {
+            const auto index = static_cast<std::size_t>(folder_);
+            return index < catalog_->groups.size() ? catalog_->groups[index].count : 0;
+        }
+        return static_cast<UI::Index>(catalog_->groups.size() +
+                                      (catalog_->entries.size() - catalog_->loose));
+    }
+
+    std::optional<UI::RowView> rowAt(UI::Index pos) const noexcept override {
+        if (!catalog_) return std::nullopt;
+        if (folder_ >= 0) {
+            const auto index = static_cast<std::size_t>(folder_);
+            if (index >= catalog_->groups.size()) return std::nullopt;
+            const auto& group = catalog_->groups[index];
+            if (pos >= group.count) return std::nullopt;
+            const auto entry = group.first + pos;
+            if (entry >= catalog_->entries.size()) return std::nullopt;
+            return UI::RowView{entry, catalog_->entries[entry].title, false, 0};
+        }
+        const auto groups = catalog_->groups.size();
+        if (pos < groups) {
+            const auto& group = catalog_->groups[pos];
+            return UI::RowView{pos, group.name, true, group.count};
+        }
+        const auto entry = catalog_->loose + (pos - static_cast<UI::Index>(groups));
+        if (entry >= catalog_->entries.size()) return std::nullopt;
+        return UI::RowView{entry, catalog_->entries[entry].title, false, 0};
+    }
+
+private:
+    Video::CatalogPtr catalog_;
+    int folder_ = -1;
+};
+
 class VideoListPage final : public Page {
 public:
     const char* id() const override { return "video-list"; }
@@ -131,27 +180,43 @@ public:
         const uint32_t started = nowMs();
         if (!cache_.refresh(gate, Storage::SdVolume::root))
             notify("视频目录暂不可用，请稍后重新进入");
+        catalog_ = cache_.snapshot();
         if (!cached)
-            ESP_LOGI("video", "list scan: %u entries in %lums", unsigned(entries_.size()),
+            ESP_LOGI("video", "list scan: %u entries in %lums",
+                     catalog_ ? static_cast<unsigned>(catalog_->entries.size()) : 0u,
                      static_cast<unsigned long>(nowMs() - started));
-        buildRows();
-        invalidate();
+        // Keep the folder and the highlighted row: the player sits on top of
+        // this page, so returning must land where the user left. A folder that
+        // no longer exists falls back to the root.
+        if (folderIndex() < 0) {
+            folder_.clear();
+            selected_ = 0;
+        }
+        reload(static_cast<UI::Index>(selected_));
+    }
+
+    void leave() override {
+        // The cache still owns the snapshot; drop this page's reference so a
+        // later rescan can retire it while the list is off-screen. The folder
+        // name and the row survive, so coming back lands where we left.
+        if (list_.count()) selected_ = static_cast<int>(list_.selected());
+        list_.reset();
+        catalog_.reset();
     }
 
     void handle(const Event& event) override {
-        const int total = static_cast<int>(rows_.size());
+        const auto total = list_.count();
         if (!total) {
             if (event.key == Key::SetLong || event.key == Key::OkDouble) goHome();
             return;
         }
         if (event.delta) {
-            selected_ = wrap(selected_ + event.delta, total);
-            invalidate();
+            list_.step(event.delta);
             return;
         }
         switch (event.key) {
-            case Key::Next: selected_ = wrap(selected_ + 1, total); invalidate(); break;
-            case Key::Prev: selected_ = wrap(selected_ - 1, total); invalidate(); break;
+            case Key::Next: list_.step(1); break;
+            case Key::Prev: list_.step(-1); break;
             case Key::Ok:
             case Key::Set:
                 activate();
@@ -178,33 +243,32 @@ public:
         g.fillScreen(c.paper);
         drawTopBar(g, folder_.empty() ? nullptr : folder_.c_str());
 
-        const int total = static_cast<int>(rows_.size());
-        const int top = listTop(selected_, total);
+        const auto total = list_.count();
         g.fillRect(8, kListRowY, 306, kListRowHeight * kVisibleRows, c.paper);
         for (int row = 0; row < kVisibleRows; ++row) {
-            const int index = top + row;
-            if (index >= total) break;
+            const auto index = static_cast<UI::Index>(row);
+            const auto item = list_.visibleRow(index);
+            if (!item) break;
             const int y = kListRowY + row * kListRowHeight;
-            const bool selected = index == selected_;
-            const auto& item = rows_[static_cast<std::size_t>(index)];
-            const bool playing = !item.folder && item.index == currentVideo();
+            const bool selected = list_.highlighted(index);
+            const bool playing = !item->directory && static_cast<int>(item->node) == currentVideo();
             const uint16_t background = selected ? c.yellow : TFT_WHITE;
             if (selected) g.fillRoundRect(13, y + 3, 300, 38, 6, c.ink);
             g.fillRoundRect(10, y, 300, 38, 6, selected ? c.ink : TFT_WHITE);
             g.fillRoundRect(12, y + 2, 296, 34, 5, background);
             if (!selected) g.drawRoundRect(10, y, 300, 38, 6, c.track_border);
 
-            if (item.folder) iconFolder(g, 24, y + 10, selected ? c.coral : c.aqua);
+            if (item->directory) iconFolder(g, 24, y + 10, selected ? c.coral : c.aqua);
             else iconFilm(g, 24, y + 11, playing ? c.coral : c.aqua);
 
             char title[96];
-            Theme::fitText(g, item.name.c_str(), 200, title, sizeof(title));
+            Theme::fitText(g, item->title, 200, title, sizeof(title));
             g.setFont(Fonts::title());
             g.setTextColor(playing ? c.coral : c.text, background);
             g.drawString(title, 54, y + 9);
 
             char right[16] = {};
-            if (item.folder) std::snprintf(right, sizeof(right), "%d个", item.count);
+            if (item->directory) std::snprintf(right, sizeof(right), "%u个", static_cast<unsigned>(item->count));
             else if (playing) std::snprintf(right, sizeof(right), "播放中");
             if (right[0]) {
                 g.setFont(Fonts::small());
@@ -217,18 +281,11 @@ public:
         g.setTextColor(c.text, c.paper);
         const char* hint = !total ? "/video 下没有 AVI 文件"
                            : folder_.empty() ? "OK进入分类  长按SET回主页"
-                                             : "OK播放  长按OK返回分类";
+                                         : "OK播放  长按OK返回分类";
         g.drawCenterString(hint, 160, 212);
     }
 
 private:
-    struct Row {
-        std::string name;
-        int count = 0;
-        int index = -1;    // flat entry index for file rows
-        bool folder = false;
-    };
-
     void drawScanScreen() {
         auto& g = Display::canvas();
         const auto& c = Theme::colors();
@@ -243,74 +300,95 @@ private:
         Display::present(true);
     }
 
-    void buildRows() {
-        rows_.clear();
-        if (folder_.empty()) {
-            std::vector<std::string> groups;
-            for (const auto& entry : entries_) {
-                if (entry.group.empty()) continue;
-                if (std::find(groups.begin(), groups.end(), entry.group) == groups.end())
-                    groups.push_back(entry.group);
-            }
-            std::sort(groups.begin(), groups.end());
-            for (const auto& group : groups) {
-                int count = 0;
-                for (const auto& entry : entries_) {
-                    if (entry.group == group) ++count;
-                }
-                rows_.push_back({group, count, -1, true});
-            }
-            for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
-                if (entries_[static_cast<std::size_t>(i)].group.empty())
-                    rows_.push_back({entries_[static_cast<std::size_t>(i)].title, 0, i, false});
-            }
-        } else {
-            for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
-                if (entries_[static_cast<std::size_t>(i)].group == folder_)
-                    rows_.push_back({entries_[static_cast<std::size_t>(i)].title, 0, i, false});
-            }
+    void reload(UI::Index preferred) {
+        list_.bind(std::make_shared<const VideoSource>(catalog_, folderIndex()), preferred);
+        invalidate();
+    }
+
+    // Group index of the open folder, or -1 for the root. Resolved from the
+    // name so a rescan that reorders or drops folders cannot land on the wrong
+    // one.
+    int folderIndex() const {
+        if (!catalog_ || folder_.empty()) return -1;
+        for (std::size_t i = 0; i < catalog_->groups.size(); ++i) {
+            if (catalog_->groups[i].name == folder_) return static_cast<int>(i);
         }
-        if (selected_ >= static_cast<int>(rows_.size())) selected_ = 0;
+        return -1;
     }
 
     void leaveFolder() {
         folder_.clear();
         selected_ = 0;
-        buildRows();
-        invalidate();
+        reload(0);
     }
 
     void activate() {
-        const auto& row = rows_[static_cast<std::size_t>(selected_)];
-        if (row.folder) {
-            folder_ = row.name;
+        const auto item = list_.current();
+        if (!item) return;
+        if (item->directory) {
+            const auto index = static_cast<std::size_t>(item->node);
+            if (catalog_ && index < catalog_->groups.size()) folder_ = catalog_->groups[index].name;
             selected_ = 0;
-            buildRows();
-            invalidate();
+            reload(0);
             return;
         }
-        openVideo(static_cast<std::size_t>(row.index));
-    }
-
-    static int listTop(int selected, int count) {
-        int top = selected >= kVisibleRows ? selected - kVisibleRows + 1 : 0;
-        if (top > count - kVisibleRows) top = count - kVisibleRows;
-        return top < 0 ? 0 : top;
+        openVideo(item->node);
     }
 
     void openVideo(std::size_t index);
     Video::LibraryCache cache_;
-    const std::vector<Video::Entry>& entries_ = cache_.entries;
-    std::vector<Row> rows_;
+    Video::CatalogPtr catalog_;
+    UI::VirtualList list_;
     std::string folder_;
-    int selected_ = 0;
+    int selected_ = 0;  // survives the push/pop of the player page
 };
+
+#if CONFIG_STORYBOX_VIDEO_DIAG
+// What one video frame costs on the UI task, and how often draw() really runs. Together with the decoder's own frame interval (logged by
+// the video component) this shows which side is late: the producer or the panel.
+struct UiFrameStats {
+    int64_t started = esp_timer_get_time();
+    ~UiFrameStats() {
+        const int64_t now = esp_timer_get_time();
+        const auto elapsed = static_cast<uint32_t>((now - started) / 1000);
+        static int64_t last = 0, report = 0;
+        static uint32_t count = 0, total = 0, worst = 0, gaps = 0, gap_total = 0, gap_worst = 0;
+        if (last) {
+            const auto gap = static_cast<uint32_t>((now - last) / 1000);
+            gap_total += gap;
+            ++gaps;
+            if (gap > gap_worst) gap_worst = gap;
+        }
+        last = now;
+        ++count;
+        total += elapsed;
+        if (elapsed > worst) worst = elapsed;
+        if (!report) { report = now; return; }
+        if (now - report < 2000000) return;
+        const auto lcd = Display::stats();
+        ESP_LOGI("video-ui", "draw n=%u avg=%ums max=%ums gap_avg=%ums gap_max=%ums present=%ums/%ums",
+                 static_cast<unsigned>(count), static_cast<unsigned>(total / count),
+                 static_cast<unsigned>(worst),
+                 static_cast<unsigned>(gaps ? gap_total / gaps : 0),
+                 static_cast<unsigned>(gap_worst), static_cast<unsigned>(lcd.last_us),
+                 static_cast<unsigned>(lcd.max_us));
+        count = total = worst = gaps = gap_total = gap_worst = 0;
+        report = now;
+    }
+};
+#endif  // CONFIG_STORYBOX_VIDEO_DIAG
 
 class VideoPlayerPage final : public Page {
 public:
     const char* id() const override { return "video-player"; }
 
-    void setVideo(std::size_t index, const std::vector<Video::Entry>& entries) { index_ = index; entries_ = entries; }
+    // The player borrows the list's snapshot instead of copying the catalog:
+    // a 200-clip library used to be duplicated (five strings per entry) into
+    // this page and stayed there for the whole session.
+    void setVideo(std::size_t index, Video::CatalogPtr catalog) {
+        index_ = index;
+        catalog_ = std::move(catalog);
+    }
 
     void enter() override {
         close();
@@ -322,12 +400,12 @@ public:
             invalidate();
             return;
         }
-        if (index_ >= entries_.size()) {
+        if (!catalog_ || index_ >= catalog_->entries.size()) {
             error_ = "没有视频";
             invalidate();
             return;
         }
-        const auto& entry = entries_[index_];
+        const auto& entry = catalog_->entries[index_];
         // A pre-cropped "<stem>.fill.avi" is sharper than cropping the letterboxed
         // file at runtime, so prefer it when the user picked "高度铺满".
         const bool use_fill = ctx().settings.video_fit == 1 && !entry.fill_path.empty();
@@ -357,6 +435,7 @@ public:
         close();
         setCurrentVideo(-1);
         setVideoActive(false);
+        catalog_.reset();
     }
 
     void handle(const Event& event) override {
@@ -382,8 +461,8 @@ public:
                 break;
             case Key::Next:
             case Key::Prev: {
-                if (entries_.empty()) break;
-                const int count = static_cast<int>(entries_.size());
+                if (!catalog_ || catalog_->entries.empty()) break;
+                const int count = static_cast<int>(catalog_->entries.size());
                 index_ = static_cast<std::size_t>(
                     wrap(static_cast<int>(index_) + (event.key == Key::Next ? 1 : -1), count));
                 enter();
@@ -445,6 +524,9 @@ public:
     }
 
     void draw() override {
+#if CONFIG_STORYBOX_VIDEO_DIAG
+        UiFrameStats ui_stats;
+#endif
         auto& g = Display::canvas();
         const auto& c = Theme::colors();
         if (!error_.empty()) {
@@ -531,7 +613,7 @@ private:
             int sx = x0 + x * visible / kVideoWidth;
             if (sx < 0) sx = 0;
             if (sx > kVideoWidth - 1) sx = kVideoWidth - 1;
-            source_x_[x] = sx;
+            source_x_[x] = static_cast<uint16_t>(sx);
         }
         fill_ = true;
     }
@@ -656,8 +738,8 @@ private:
     }
 
     std::size_t index_ = 0;
+    Video::CatalogPtr catalog_;
     std::string title_, error_;
-    std::vector<Video::Entry> entries_;
     bool has_frame_ = false;
     Video::Status status_{};
     bool paused_ = false;
@@ -667,7 +749,7 @@ private:
     bool box_valid_ = false;
     bool fill_ = false;
     int probed_ = 0;
-    int source_x_[kVideoWidth] = {};
+    uint16_t source_x_[kVideoWidth] = {};
     bool runtime_fit_ = false;
     uint32_t last_action_ms_ = 0;
     uint32_t volume_until_ms_ = 0;
@@ -677,7 +759,7 @@ VideoListPage& videoListInstance() { static VideoListPage instance; return insta
 VideoPlayerPage& videoPlayerInstance() { static VideoPlayerPage instance; return instance; }
 
 void VideoListPage::openVideo(std::size_t index) {
-    videoPlayerInstance().setVideo(index, entries_);
+    videoPlayerInstance().setVideo(index, catalog_);
     pushPage(createVideoPlayerPage());
 }
 

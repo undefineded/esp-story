@@ -107,12 +107,6 @@ void collect(const std::string& root, const std::string& relative, unsigned dept
 
 }  // namespace
 
-std::vector<Entry> scanLibrary(const std::string& root, std::size_t limit) {
-    std::vector<Entry> entries;
-    scanLibraryChecked(root, entries, limit);
-    return entries;
-}
-
 bool scanLibraryChecked(const std::string& root, std::vector<Entry>& output, std::size_t limit) {
     bool ok = true;
     std::vector<Entry> entries;
@@ -131,6 +125,29 @@ bool scanLibraryChecked(const std::string& root, std::vector<Entry>& output, std
     if (entries.size() > limit) entries.resize(limit);
     output = std::move(entries);
     return true;
+}
+
+CatalogPtr makeCatalog(std::vector<Entry> entries) {
+    auto catalog = std::make_shared<Catalog>();
+    catalog->entries.reserve(entries.size());
+    for (auto& entry : entries) catalog->entries.push_back(std::move(entry));
+    // scanLibraryChecked() already sorted by (group, title) with ungrouped files
+    // first, so the folder rows are just the runs of equal non-empty group names.
+    std::size_t loose = 0;
+    while (loose < catalog->entries.size() && catalog->entries[loose].group.empty()) ++loose;
+    catalog->loose = static_cast<uint16_t>(loose);
+    for (std::size_t at = loose; at < catalog->entries.size();) {
+        const auto& name = catalog->entries[at].group;
+        std::size_t end = at + 1;
+        while (end < catalog->entries.size() && catalog->entries[end].group == name) ++end;
+        Group group;
+        group.name = name;
+        group.first = static_cast<uint32_t>(at);
+        group.count = static_cast<uint16_t>(end - at);
+        catalog->groups.push_back(std::move(group));
+        at = end;
+    }
+    return catalog;
 }
 
 std::string audioPathFor(const std::string& video_path) {

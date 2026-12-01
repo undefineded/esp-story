@@ -1,7 +1,10 @@
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <memory>
+#include <optional>
 #include <string>
-#include <vector>
+#include <string_view>
 
 #include "app_context.h"
 #include "app_page.h"
@@ -16,11 +19,12 @@
 #include "story_image.h"
 #include "story_timeline.h"
 #include "video_player.h"
+#include "virtual_list.h"
 
 namespace App {
 namespace {
 
-constexpr int kVisibleRows = 4;
+constexpr int kVisibleRows = UI::VirtualList::kVisibleRows;
 constexpr int kListRowY = 36;
 constexpr int kListRowHeight = 42;
 // A video hands its teardown off to the control task; if the queued play request
@@ -83,88 +87,71 @@ void drawRowCard(lgfx::LGFXBase& g, int y, bool selected) {
     if (!selected) g.drawRoundRect(10, y, 300, 38, 6, c.track_border);
 }
 
-// "故事 / 分类 / 子目录"
-std::string crumb(const std::string& path) {
-    if (path == "/story" || path.empty()) return "故事";
-    std::string value = path;
-    if (value.compare(0, 7, "/story/") == 0) value = value.substr(7);
-    std::string result;
-    std::size_t at = 0;
-    while (at < value.size()) {
-        const auto slash = value.find('/', at);
-        const auto end = slash == std::string::npos ? value.size() : slash;
-        if (!result.empty()) result += " / ";
-        result += value.substr(at, end - at);
-        at = end + 1;
+// Rows of one directory of the catalog's story tree. Every row borrows its
+// label from the immutable snapshot, so a listing costs one indexed lookup per
+// visible row: no per-directory copy, no sort, no label/path strings.
+class StorySource final : public UI::ListSource {
+public:
+    StorySource(CatalogPtr catalog, uint32_t directory)
+        : catalog_(std::move(catalog)), directory_(directory) {}
+
+    UI::Index count() const noexcept override {
+        const auto* node = catalog_ ? catalog_->directory(directory_) : nullptr;
+        return node ? node->child_count : 0;
     }
-    return result.empty() ? "故事" : result;
-}
 
-// One row of the story browser: either a directory to descend into or a story
-// to play. Directory rows are produced on the fly from the flat catalog so the
-// index format does not need to store the tree.
-struct BrowseEntry {
-    std::string label;
-    std::string path;
-    bool directory = false;
-    std::size_t story = 0;
-};
-
-std::vector<BrowseEntry> entriesAt(const Media::Catalog& catalog, const std::string& base) {
-    const std::string prefix = base + "/";
-    std::vector<BrowseEntry> directories, stories;
-    std::vector<std::string> seen;
-    for (std::size_t i = 0; i < catalog.stories.size(); ++i) {
-        const auto& story = catalog.stories[i];
-        if (story.directory.compare(0, prefix.size(), prefix) != 0) continue;
-        const auto rest = story.directory.substr(prefix.size());
-        const auto slash = rest.find('/');
-        if (slash == std::string::npos) {
-            // The story lives directly in base (illustrated folder or an audio
-            // story whose MP3 sits in base).
-            stories.push_back({story.title, story.directory, false, i});
-        } else {
-            const auto child = rest.substr(0, slash);
-            if (std::find(seen.begin(), seen.end(), child) == seen.end()) {
-                seen.push_back(child);
-                directories.push_back({child, prefix + child, true, 0});
-            }
+    std::optional<UI::RowView> rowAt(UI::Index pos) const noexcept override {
+        const auto* node = catalog_ ? catalog_->directory(directory_) : nullptr;
+        if (!node || pos >= node->child_count) return std::nullopt;
+        const auto& child = catalog_->children[node->first_child + pos];
+        if (child.directory) {
+            const auto* entry = catalog_->directory(child.node);
+            if (!entry) return std::nullopt;
+            const auto badge = entry->descendants > 0xFFFFu ? 0xFFFFu : entry->descendants;
+            return UI::RowView{child.node, entry->name, true, static_cast<uint16_t>(badge)};
         }
+        if (child.node >= catalog_->stories.size()) return std::nullopt;
+        return UI::RowView{child.node, catalog_->stories[child.node].title, false, 0};
     }
-    std::sort(directories.begin(), directories.end(),
-              [](const auto& a, const auto& b) { return a.label < b.label; });
-    std::sort(stories.begin(), stories.end(),
-              [](const auto& a, const auto& b) { return a.label < b.label; });
-    directories.insert(directories.end(), stories.begin(), stories.end());
-    return directories;
-}
+
+private:
+    CatalogPtr catalog_;
+    uint32_t directory_ = 0;
+};
 
 class StoryListPage final : public Page {
 public:
     const char* id() const override { return "story-list"; }
 
     void enter() override {
-        path_ = "/story";
-        selected_ = 0;
         if (!catalog_) catalog_ = App::catalog();
+        directory_ = catalog_ ? catalog_->root_directory : 0;
         invalidate();
         if (!ctx().catalog_ready) requestScan();
-        reload();
+        else reload(0);
+    }
+
+    void leave() override {
+        // Let a rescan retire the old snapshot while this page is off-screen;
+        // enter() picks the current one up again.
+        list_.reset();
+        catalog_.reset();
+        directory_ = 0;
     }
 
     void handle(const Event& event) override {
-        const int total = static_cast<int>(entries_.size());
+        const auto total = list_.count();
         if (!total) {
             if (event.key == Key::SetLong || event.key == Key::OkDouble) goHome();
             return;
         }
         if (event.delta) {
-            selected_ = wrap(selected_ + event.delta, total);
+            list_.step(event.delta);
             return;
         }
         switch (event.key) {
-            case Key::Next: selected_ = wrap(selected_ + 1, total); break;
-            case Key::Prev: selected_ = wrap(selected_ - 1, total); break;
+            case Key::Next: list_.step(1); break;
+            case Key::Prev: list_.step(-1); break;
             case Key::Ok:
             case Key::Set:
                 activate();
@@ -182,10 +169,14 @@ public:
 
     void tick(uint32_t) override {
         auto latest = App::catalog();
-        if (latest != catalog_) {
-            catalog_ = latest;
-            reload();
-        }
+        if (latest == catalog_) return;
+        // The catalog was republished: keep the folder we were browsing when it
+        // still exists, otherwise fall back to the root.
+        const auto* node = catalog_ ? catalog_->directory(directory_) : nullptr;
+        const std::string path = node ? node->path : std::string();
+        catalog_ = std::move(latest);
+        directory_ = catalog_ ? catalog_->directoryForPath(path) : 0;
+        reload(list_.selected());
     }
 
     void draw() override {
@@ -194,84 +185,102 @@ public:
         g.fillScreen(c.paper);
         drawTopBar(g);
 
-        const int total = static_cast<int>(entries_.size());
-        const int top = listTop(selected_, total);
+        const auto total = list_.count();
         g.fillRect(8, kListRowY, 306, kListRowHeight * kVisibleRows, c.paper);
         for (int row = 0; row < kVisibleRows; ++row) {
-            const int index = top + row;
-            if (index >= total) break;
-            drawRow(g, kListRowY + row * kListRowHeight, entries_[index], index == selected_);
+            const auto index = static_cast<UI::Index>(row);
+            const auto item = list_.visibleRow(index);
+            if (!item) break;
+            drawRow(g, kListRowY + row * kListRowHeight, *item, list_.highlighted(index));
         }
 
         g.setFont(Fonts::small());
         g.setTextColor(c.text, c.paper);
-        std::string hint = total ? crumb(path_) + " · OK进入/播放 · 长按OK返回"
-                                 : "这个文件夹没有故事";
+        char hint[256];
+        if (!total) {
+            std::snprintf(hint, sizeof(hint), "这个文件夹没有故事");
+        } else {
+            char trail[160];
+            buildCrumb(trail, sizeof(trail));
+            std::snprintf(hint, sizeof(hint), "%s · OK进入/播放 · 长按OK返回", trail);
+        }
         char line[192];
-        Theme::fitText(g, hint.c_str(), 304, line, sizeof(line));
+        Theme::fitText(g, hint, 304, line, sizeof(line));
         g.drawCenterString(line, 160, 214);
     }
 
 private:
-    static int listTop(int selected, int count) {
-        int top = selected >= kVisibleRows ? selected - kVisibleRows + 1 : 0;
-        if (top > count - kVisibleRows) top = count - kVisibleRows;
-        return top < 0 ? 0 : top;
-    }
-
-    int descendants(const std::string& path) const {
-        if (!catalog_) return 0;
-        const std::string prefix = path + "/";
-        int count = 0;
-        for (const auto& story : catalog_->stories) {
-            if (story.directory.compare(0, prefix.size(), prefix) == 0) ++count;
+    // "故事 / 分类 / 子目录", assembled from the node chain into a fixed buffer
+    // so drawing never allocates.
+    void buildCrumb(char* out, std::size_t size) const {
+        if (!out || !size) return;
+        out[0] = '\0';
+        const auto* node = catalog_ ? catalog_->directory(directory_) : nullptr;
+        if (!node || node->depth == 0) {
+            std::snprintf(out, size, "故事");
+            return;
         }
-        return count;
+        const Media::DirectoryNode* chain[8] = {};
+        int count = 0;
+        for (auto* walk = node; walk && walk->depth > 0 && count < 8;
+             walk = catalog_->directory(walk->parent)) {
+            chain[count++] = walk;
+        }
+        std::size_t used = 0;
+        for (int i = count - 1; i >= 0 && used + 1 < size; --i) {
+            const int written = std::snprintf(out + used, size - used, "%s%s",
+                                              used ? " / " : "", chain[i]->name.c_str());
+            if (written < 0) { out[used] = '\0'; break; }
+            const auto added = static_cast<std::size_t>(written);
+            used = added >= size - used ? size - 1 : used + added;
+        }
     }
 
-    void reload() {
-        entries_.clear();
-        if (!catalog_) return;
-        entries_ = entriesAt(*catalog_, path_);
-        if (selected_ >= static_cast<int>(entries_.size())) selected_ = 0;
+    void reload(UI::Index preferred) {
+        if (!catalog_) {
+            list_.reset();
+            invalidate();
+            return;
+        }
+        // A rescan can drop the folder we were browsing.
+        if (!catalog_->directory(directory_)) directory_ = catalog_->root_directory;
+        list_.bind(std::make_shared<const StorySource>(catalog_, directory_), preferred);
         invalidate();
     }
 
     void ascend() {
-        if (path_ == "/story") {
+        const auto* node = catalog_ ? catalog_->directory(directory_) : nullptr;
+        if (!node || node->depth == 0) {
             goHome();
             return;
         }
-        const auto slash = path_.find_last_of('/');
-        path_ = slash <= 5 ? std::string("/story") : path_.substr(0, slash);
-        selected_ = 0;
-        reload();
+        directory_ = node->parent;
+        reload(0);
     }
 
     void activate() {
-        if (selected_ < 0 || selected_ >= static_cast<int>(entries_.size())) return;
-        const auto& entry = entries_[selected_];
-        if (entry.directory) {
-            path_ = entry.path;
-            selected_ = 0;
-            reload();
+        const auto item = list_.current();
+        if (!item) return;
+        if (item->directory) {
+            directory_ = item->node;
+            reload(0);
         } else {
-            openStory(entry.story);
+            openStory(item->node);
         }
     }
 
-    void drawRow(lgfx::LGFXBase& g, int y, const BrowseEntry& entry, bool selected) {
+    void drawRow(lgfx::LGFXBase& g, int y, const UI::RowView& item, bool selected) {
         const auto& c = Theme::colors();
         const uint16_t background = selected ? c.yellow : TFT_WHITE;
         drawRowCard(g, y, selected);
 
-        const bool playing = !entry.directory && currentStory() == static_cast<int>(entry.story);
+        const bool playing = !item.directory && currentStory() == static_cast<int>(item.node);
         const Media::StoryKind kind =
-            (!entry.directory && catalog_ && entry.story < catalog_->stories.size())
-                ? catalog_->stories[entry.story].kind
+            (!item.directory && catalog_ && item.node < catalog_->stories.size())
+                ? catalog_->stories[item.node].kind
                 : Media::StoryKind::Audio;
 
-        if (entry.directory) {
+        if (item.directory) {
             iconFolder(g, 24, y + 10, selected ? c.coral : c.aqua);
         } else if (kind == Media::StoryKind::Audio) {
             iconNote(g, 24, y + 8, playing ? c.coral : (selected ? c.coral : c.aqua));
@@ -280,15 +289,15 @@ private:
         }
 
         char title[96];
-        Theme::fitText(g, entry.label.c_str(), 178, title, sizeof(title));
+        Theme::fitText(g, item.title, 178, title, sizeof(title));
         g.setFont(Fonts::title());
         g.setTextColor(playing ? c.coral : c.text, background);
         g.drawString(title, 52, y + 9);
 
         g.setFont(Fonts::small());
-        if (entry.directory) {
+        if (item.directory) {
             char suffix[20];
-            std::snprintf(suffix, sizeof(suffix), "%d个", descendants(entry.path));
+            std::snprintf(suffix, sizeof(suffix), "%u个", static_cast<unsigned>(item.count));
             g.setTextColor(c.text, background);
             g.drawRightString(suffix, 296, y + 14);
         } else if (playing) {
@@ -312,15 +321,14 @@ private:
         const bool ok = refreshCatalog();
         ctx().catalog_ready = ok;
         catalog_ = App::catalog();
-        selected_ = 0;
-        reload();
+        directory_ = catalog_ ? catalog_->root_directory : 0;
+        reload(0);
         if (!ok) notify("扫描失败，请检查 TF 卡");
     }
 
-    int selected_ = 0;
-    std::string path_ = "/story";
-    std::vector<BrowseEntry> entries_;
     CatalogPtr catalog_;
+    uint32_t directory_ = 0;
+    UI::VirtualList list_;
 };
 
 class StoryPlayerPage final : public Page {
@@ -350,6 +358,10 @@ public:
         }
         setCurrentStory(-1);
         setNowPlaying("idle", "");
+        // Release the story table, its timeline and the player's own buffers:
+        // nothing here is needed until the next open.
+        catalog_.reset();
+        timeline_ = Media::Timeline{};
     }
 
     void handle(const Event& event) override {

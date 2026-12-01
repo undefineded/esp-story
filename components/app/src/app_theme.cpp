@@ -72,6 +72,15 @@ void fitText(lgfx::LGFXBase& g, const char* text, int max_width, char* out, std:
     std::snprintf(out, capacity, "…");
 }
 
+void fitText(lgfx::LGFXBase& g, std::string_view text, int max_width, char* out, std::size_t capacity) {
+    // The view borrows catalog bytes and need not be terminated; copy at most
+    // what could possibly fit on screen before deferring to the width logic.
+    char bounded[192];
+    const auto length = text.size() > sizeof(bounded) - 1 ? sizeof(bounded) - 1 : text.size();
+    std::snprintf(bounded, sizeof(bounded), "%.*s", static_cast<int>(length), text.data());
+    fitText(g, bounded, max_width, out, capacity);
+}
+
 void drawSmileFace(lgfx::LGFXBase& g, int cx, int cy, int radius) {
     const auto& c = colors();
     g.fillCircle(cx, cy, radius, c.yellow);

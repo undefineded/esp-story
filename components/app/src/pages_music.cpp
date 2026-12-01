@@ -190,11 +190,9 @@ private:
         // Entry 0 is "all songs": the scanner stores loose /music MP3s with
         // category 0, so summing category 0 would only count the top level.
         if (entry == 0) return static_cast<int>(catalog_->tracks.size());
-        int count = 0;
-        for (const auto& track : catalog_->tracks) {
-            if (track.category == entry) ++count;
-        }
-        return count;
+        const auto index = static_cast<std::size_t>(entry);
+        if (index >= catalog_->category_counts.size()) return 0;
+        return catalog_->category_counts[index];
     }
 
     void openSelection() {
@@ -347,22 +345,11 @@ private:
         return top < 0 ? 0 : top;
     }
 
-    // Walk a playlist copy so browsing never disturbs the active position.
-    const Media::Track* trackAt(int delta) {
-        scratch_ = playlist();
-        if (!scratch_.move(delta)) return nullptr;
-        return scratch_.current();
-    }
+    // Walk the playlist by offset without copying it: the old version copied
+    // the whole index vector into a scratch Playlist for every painted row.
+    const Media::Track* trackAt(int delta) const { return playlist().at(delta); }
 
-    std::size_t globalIndex(int delta) {
-        const auto* track = trackAt(delta);
-        const auto snapshot = App::catalog();
-        if (!track || !snapshot) return 0;
-        for (std::size_t i = 0; i < snapshot->tracks.size(); ++i) {
-            if (snapshot->tracks[i].id == track->id) return i;
-        }
-        return 0;
-    }
+    std::size_t globalIndex(int delta) { return playlist().indexAt(delta); }
 
     void toggleFavorite() {
         const auto index = globalIndex(selected_ - static_cast<int>(playlist().position()));
@@ -373,7 +360,6 @@ private:
     }
 
     int selected_ = 0;
-    Media::Playlist scratch_;
 };
 
 // ---- music player --------------------------------------------------------
