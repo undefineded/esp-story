@@ -74,6 +74,10 @@ esp_err_t powerAcquire() {
     vTaskDelay(pdMS_TO_TICKS(kRailSettleMs));
     s_power_enabled = true;
     ESP_LOGI(kTag, "%s: peripheral 3V3 on (GPIO%d)", active().name, pin);
+    // SD_MODE sits on GPIO15, a strapping pin with an internal pull-up at reset,
+    // so the amplifier can be half-enabled before the app starts. Drive it low as
+    // soon as the rail is stable; playback raises it explicitly.
+    if (active().pins->amp_sd_mode >= 0) setAmplifierEnabled(false);
     return ESP_OK;
 }
 

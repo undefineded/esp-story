@@ -1,6 +1,9 @@
 #include "sd_volume.h"
 
+#include <initializer_list>
+
 #include "board.h"
+#include "driver/gpio.h"
 #include "driver/sdmmc_host.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
@@ -40,6 +43,26 @@ esp_err_t SdVolume::mount() {
     // DAT3 is a data line on both boards, never a mechanical card-detect switch.
     slot.cd = GPIO_NUM_NC;
     slot.wp = GPIO_NUM_NC;
+    if (slot.width == 1) {
+        // In 1-bit mode the card still drives DAT1/DAT2, but the driver leaves
+        // those pins untouched and the 2026-11-26 board fits no external
+        // pull-ups on them. Floating data lines can upset the card during a
+        // long transfer, so hold them up until 4-bit is enabled.
+        for (const int pin : {pins.sd_d1, pins.sd_d2}) {
+            if (pin < 0) continue;
+            gpio_config_t unused{};
+            unused.pin_bit_mask = 1ULL << static_cast<uint32_t>(pin);
+            unused.mode = GPIO_MODE_INPUT;
+            unused.pull_up_en = GPIO_PULLUP_ENABLE;
+            unused.pull_down_en = GPIO_PULLDOWN_DISABLE;
+            unused.intr_type = GPIO_INTR_DISABLE;
+            const esp_err_t pulled = gpio_config(&unused);
+            if (pulled != ESP_OK) {
+                ESP_LOGW(kTag, "DAT pull-up on GPIO%d failed: %s", pin,
+                         esp_err_to_name(pulled));
+            }
+        }
+    }
     esp_vfs_fat_sdmmc_mount_config_t config{};
     config.format_if_mount_failed = false;
     config.max_files = 8;
