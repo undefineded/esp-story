@@ -94,6 +94,7 @@ bool Library::loadCache(const std::string& root) {
         if (!file.open(root,path,"rb")) continue;
         auto candidate=std::make_shared<Catalog>();
         if (!readCatalog(file,*candidate) || !file.close()) continue;
+        buildIndexes(*candidate);
         std::lock_guard<std::mutex> lock(mutex_);
         candidate->generation=catalog_->generation+1;
         candidate->storage_revision=gate_.revision();

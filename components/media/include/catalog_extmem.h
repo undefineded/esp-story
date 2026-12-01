@@ -1,6 +1,8 @@
 #pragma once
 #include <cstddef>
 
+#ifdef ESP_PLATFORM
+
 #include "esp_heap_caps.h"
 #include "sdkconfig.h"
 
@@ -19,15 +21,45 @@ namespace Media {
 // requires that nothing allocates a DMA buffer inside it; the catalog path is
 // pure file/string work, and every DMA buffer here uses explicit heap_caps caps
 // which this threshold does not affect.
+//
+// The threshold itself is global, not per task, so nested windows must not
+// restore an inner limit on the way out. Only the outermost window touches it.
+// The plan is to drop this class once the catalog stores strings in an explicit
+// PSRAM pool (PsramAllocator already covers the vectors, see media_library.h);
+// until then it is the only way to keep per-record strings out of the internal
+// heap, and removing it without that pool would bring the video bug back.
 class ExtmemWindow {
 public:
     // 16 B is the std::string SSO boundary: shorter text never reaches the heap,
     // so this moves every string that allocates at all, and nothing that fits
     // inside the (already PSRAM-resident) vector.
-    explicit ExtmemWindow(std::size_t limit = 16) { heap_caps_malloc_extmem_enable(limit); }
-    ~ExtmemWindow() { heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL); }
+    explicit ExtmemWindow(std::size_t limit = 16) {
+        if (depth()++ == 0) heap_caps_malloc_extmem_enable(limit);
+    }
+    ~ExtmemWindow() {
+        if (--depth() == 0) heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
+    }
     ExtmemWindow(const ExtmemWindow&) = delete;
     ExtmemWindow& operator=(const ExtmemWindow&) = delete;
+
+private:
+    static int& depth() {
+        static int value = 0;
+        return value;
+    }
 };
 
 }
+
+#else  // ESP_PLATFORM
+
+namespace Media {
+// The host build has a single heap; the window has nothing to switch.
+class ExtmemWindow {
+public:
+    explicit ExtmemWindow(std::size_t = 16) {}
+};
+
+}
+
+#endif  // ESP_PLATFORM
