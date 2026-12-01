@@ -94,6 +94,8 @@ components/app/       页面、输入事件、业务协调与家长控制
 components/audio/     MP3、EQ、I2S 输出和音频任务
 components/video/     esp_player 控制任务、帧邮箱和视频目录
 components/display/   显示适配；src/display.cpp 实现画布和 DMA 提交
+components/battery/   INA226 电量采样（电压/电流/功率/百分比）
+components/sensor/    BH1750 环境光采样（非阻塞单次测量）
 components/storage/   SD 访问租约、文件会话与上传事务
 components/media/     音乐/故事目录与索引缓存
 components/ble/       NimBLE 控制；components/hostlink/ 为 USB 协议

@@ -12,6 +12,7 @@
 #include "app_page.h"
 #include "app_services.h"
 #include "app_theme.h"
+#include "battery_monitor.h"
 #include "ble_service.h"
 #include "board.h"
 #include "cJSON.h"
@@ -27,6 +28,7 @@
 #include "hall.h"
 #include "input.h"
 #include "i2c_bus.h"
+#include "light_monitor.h"
 #include "media_library.h"
 #include "nfc_service.h"
 #include "ota_service.h"
@@ -81,6 +83,12 @@ Page* s_stack[kMaxDepth] = {};
 int s_depth = 0;
 
 Audio::Playback* s_playback = nullptr;
+
+// New-board sensors sit on the shared bus and are polled from this task.
+// Missing parts stay "not present" instead of failing startup.
+Battery::Monitor s_battery;
+Sensor::LightMonitor s_light;
+uint32_t s_sensor_log_at = 0;
 
 // Service objects live for the whole application; pages only see references.
 Storage::SdVolume g_volume;
@@ -575,6 +583,22 @@ void addSystemStats(cJSON* data) {
                             static_cast<double>(heap_caps_get_total_size(MALLOC_CAP_SPIRAM)));
     cJSON_AddNumberToObject(ram, "psramFree",
                             static_cast<double>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+
+    // New-board sensors. present=false means the part did not answer at boot;
+    // valid=false means it answered but the latest samples are stale.
+    const auto battery = s_battery.snapshot();
+    cJSON* battery_json = cJSON_AddObjectToObject(data, "battery");
+    cJSON_AddBoolToObject(battery_json, "present", s_battery.present());
+    cJSON_AddBoolToObject(battery_json, "valid", battery.valid);
+    cJSON_AddBoolToObject(battery_json, "charging", battery.charging);
+    cJSON_AddNumberToObject(battery_json, "percent", battery.percent);
+    cJSON_AddNumberToObject(battery_json, "voltage", static_cast<double>(battery.voltage_v));
+    cJSON_AddNumberToObject(battery_json, "current", static_cast<double>(battery.current_a));
+    cJSON_AddNumberToObject(battery_json, "power", static_cast<double>(battery.power_w));
+    cJSON* ambient = cJSON_AddObjectToObject(data, "ambient");
+    cJSON_AddBoolToObject(ambient, "present", s_light.present());
+    cJSON_AddBoolToObject(ambient, "valid", s_light.valid());
+    cJSON_AddNumberToObject(ambient, "lux", static_cast<double>(s_light.lux()));
 
     cJSON* rom = cJSON_AddObjectToObject(data, "rom");
     uint32_t flash_bytes = 0;
@@ -1480,6 +1504,25 @@ void run() {
     }
 #endif
 
+    // Optional I2C sensors on the 2026-11-26 board. Both are probed, so a board
+    // without them (or the legacy board) simply hides the readings.
+    if (bus_ready) {
+        if (s_battery.begin(Board::sharedI2c()) == ESP_OK) {
+            s_battery.poll(nowMs());
+            const auto first = s_battery.snapshot();
+            ESP_LOGI(kTag, "INA226 ready: %.2f V, %+.2f A%s", static_cast<double>(first.voltage_v),
+                     static_cast<double>(first.current_a),
+                     first.charging ? " (charging)" : "");
+        } else {
+            ESP_LOGD(kTag, "INA226 not fitted");
+        }
+        if (s_light.begin(Board::sharedI2c()) == ESP_OK) {
+            ESP_LOGI(kTag, "BH1750 ready");
+        } else {
+            ESP_LOGD(kTag, "BH1750 not fitted");
+        }
+    }
+
     s_context.sd_mounted = g_volume.mount() == ESP_OK;
     ESP_LOGI(kTag, "SD mount: %s", s_context.sd_mounted ? "ok" : "unavailable");
 
@@ -1550,6 +1593,28 @@ void run() {
     for (;;) {
         const auto frame_started = esp_timer_get_time();
         const uint32_t now = nowMs();
+
+        // I2C sensors: both poll() calls return immediately unless their own
+        // window elapsed, so this costs nothing on most frames.
+        s_battery.poll(now);
+        s_light.poll(now);
+        const auto battery = s_battery.snapshot();
+        s_context.battery_valid = battery.valid;
+        s_context.battery_charging = battery.charging;
+        s_context.battery_percent = battery.percent;
+        s_context.ambient_lux = s_light.valid() ? s_light.lux() : 0;
+        if ((s_battery.present() || s_light.present()) && now - s_sensor_log_at >= 60000) {
+            s_sensor_log_at = now;
+            if (battery.valid) {
+                ESP_LOGI(kTag, "battery %u%% %.2f V %+.2f A %.2f W%s", static_cast<unsigned>(battery.percent),
+                         static_cast<double>(battery.voltage_v),
+                         static_cast<double>(battery.current_a),
+                         static_cast<double>(battery.power_w), battery.charging ? " charging" : "");
+            }
+            if (s_light.valid()) {
+                ESP_LOGI(kTag, "ambient %.0f lx", static_cast<double>(s_light.lux()));
+            }
+        }
 
         // Child lock is a parental flag, not an input state: apply it before
         // sampling so a remote change takes effect on the next loop. When it is

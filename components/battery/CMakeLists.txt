@@ -1,0 +1,2 @@
+idf_component_register(SRCS "ina226.cpp" "battery_monitor.cpp" INCLUDE_DIRS "include"
+    REQUIRES esp_driver_i2c)

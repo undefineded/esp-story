@@ -810,3 +810,24 @@ internal compiler error，因此 USB NFC 镜像改用 O3（等价 `sdkconfig.per
   功放爆音、SD 1-bit/4-bit、PN532 复位与 SW8 唤醒都还是待测项。
 - 尚未开始：V4 紧凑索引/字符串池、VirtualList 替换故事/视频全量行、AudioEngine
   全双工与 PCM 两级缓存、INA226/RTC/BH1750、WakeNet。
+
+## 2026-12-02 新板传感器接入：INA226 与 BH1750
+
+按阶段 C 的第一组（电源/环境感知），先把两颗新 I2C 器件做成独立组件，UI 展示与
+自动亮度留到下一步，避免同时改数据格式和页面。
+
+- `components/battery`：INA226（0x40，A0/A1 接地，10 mΩ 分流）先校验厂商/型号
+  寄存器（0x5449 / 0x2260），写 `CONFIG=0x4527`（16 次平均）和 `CAL=0x0D1B`
+  （5 A 满量程、约 153 µA/LSB），读取母线电压、分流电压、电流和功率。
+  `Monitor` 每 2 s 采样一次，电压/电流分别做 0.20/0.30 的 EMA；按网表 VIN+ = BAT+、
+  VIN− = 电池接口，**充电为正、放电为负**，`charging` 阈值 30 mA。
+  百分比暂用单节锂电静置电压曲线（3.30 V 0% … 4.20 V 100%），不是库仑计。
+- `components/sensor`：BH1750（0x5C，ADDR 上拉）用单次高分辨率模式，180 ms 转换、
+  1 s 周期，状态机轮询，不在 UI 任务里 `delay()`；读数做 0.35 EMA。
+- App 在共享 I2C 建立后探测两颗器件，`Context` 增加 `battery_*` / `ambient_lux`，
+  每帧只做时间判断，60 s 打一行电压/电流/光照日志；USB `sys stats` 增加
+  `battery`（present/valid/charging/percent/voltage/current/power）与
+  `ambient`（present/valid/lux）两组字段。
+- 旧板或未装器件时探测失败，`present=false`，不影响启动；没有新增 Kconfig。
+- 构建：新板 `0x2934A0`、旧板 `0x293390`，均通过；**未上板、未校准**。
+- 尚未做：电量/光照的页面展示、自动亮度策略、RTC 与 EEPROM、AudioEngine 全双工。

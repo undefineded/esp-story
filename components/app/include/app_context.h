@@ -18,6 +18,12 @@ struct Context {
     bool catalog_ready = false;
     bool hall = false;       // magnetic card detected
     bool child_locked = false;
+    // New-board sensors. Updated once per poll on the UI task; battery stays
+    // invalid on boards without an INA226 so pages can simply hide it.
+    bool battery_valid = false;
+    bool battery_charging = false;
+    uint8_t battery_percent = 0;
+    float ambient_lux = 0;
 };
 
 Context& ctx();

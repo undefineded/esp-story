@@ -99,6 +99,8 @@ INA226 极性：`VIN+` = `BAT+`，`VIN-` = `VBUS` = 电池接口侧 `$2N90`。�
 | 共享 I2C | `components/board/i2c_bus.cpp` |
 | TCA8418 驱动 | `components/input/tca8418.cpp` |
 | 按键语义映射 | `components/input/input_tca8418.cpp` |
+| INA226 电量 | `components/battery/`（0x40，10 mΩ，充电为正） |
+| BH1750 环境光 | `components/sensor/`（0x5C，单次高分辨率测量） |
 | 板型选择 | `main/Kconfig.projbuild` → `STORYBOX_BOARD_REV_20261126` |
 
 ## 7. 待实机确认
