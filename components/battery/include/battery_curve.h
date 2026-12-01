@@ -13,11 +13,13 @@ inline uint8_t percentFromVoltage(float volts) {
         float volts;
         uint8_t percent;
     };
-    // 3.30 V empty .. 4.20 V full, with the flat middle section widened so a
-    // small voltage change there does not swing the percentage.
+    // 4.4 V semi-solid cell: 3.40 V empty .. 4.40 V full. The plateau is wider
+    // than a 4.2 V liquid cell, so this table must be re-fitted from a real
+    // discharge log before the percentage is shown as anything but a hint.
     static constexpr Point kCurve[] = {
-        {3.30f, 0},  {3.50f, 8},  {3.62f, 20}, {3.70f, 35}, {3.78f, 50},
-        {3.86f, 65}, {3.94f, 78}, {4.02f, 88}, {4.10f, 95}, {4.20f, 100},
+        {3.40f, 0},  {3.55f, 5},  {3.65f, 12}, {3.75f, 25}, {3.85f, 40},
+        {3.95f, 55}, {4.05f, 70}, {4.15f, 82}, {4.25f, 91}, {4.35f, 97},
+        {4.40f, 100},
     };
     if (volts <= kCurve[0].volts) return kCurve[0].percent;
     constexpr std::size_t count = sizeof(kCurve) / sizeof(kCurve[0]);

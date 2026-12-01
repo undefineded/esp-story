@@ -24,6 +24,11 @@ struct Context {
     bool battery_charging = false;
     uint8_t battery_percent = 0;
     float ambient_lux = 0;
+    // IP5306 charger state (new board only). Kept separate from the INA226
+    // reading: the charger knows "full", the shunt knows the actual current.
+    bool charger_present = false;
+    bool charger_charging = false;
+    bool charger_full = false;
 };
 
 Context& ctx();

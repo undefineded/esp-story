@@ -7,15 +7,14 @@
 int main() {
     using Battery::percentFromVoltage;
     assert(percentFromVoltage(3.00f) == 0);
-    assert(percentFromVoltage(3.30f) == 0);
-    assert(percentFromVoltage(3.78f) == 50);
-    assert(percentFromVoltage(4.20f) == 100);
-    assert(percentFromVoltage(4.30f) == 100);
+    assert(percentFromVoltage(3.40f) == 0);
+    assert(percentFromVoltage(4.40f) == 100);
+    assert(percentFromVoltage(4.50f) == 100);
 
     // Monotonic over the whole range, so a rising voltage never lowers the
     // percentage shown to the user.
     int previous = 0;
-    for (int millivolts = 3000; millivolts <= 4300; ++millivolts) {
+    for (int millivolts = 3000; millivolts <= 4500; ++millivolts) {
         const int percent = percentFromVoltage(static_cast<float>(millivolts) / 1000.0f);
         assert(percent >= previous);
         assert(percent <= 100);

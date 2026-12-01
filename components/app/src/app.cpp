@@ -28,6 +28,7 @@
 #include "hall.h"
 #include "input.h"
 #include "i2c_bus.h"
+#include "ip5306.h"
 #include "light_monitor.h"
 #include "media_library.h"
 #include "nfc_service.h"
@@ -88,7 +89,10 @@ Audio::Playback* s_playback = nullptr;
 // Missing parts stay "not present" instead of failing startup.
 Battery::Monitor s_battery;
 Sensor::LightMonitor s_light;
+Power::Ip5306 s_charger;
+Power::Ip5306Status s_charger_status;
 uint32_t s_sensor_log_at = 0;
+uint32_t s_charger_poll_at = 0;
 
 // Service objects live for the whole application; pages only see references.
 Storage::SdVolume g_volume;
@@ -599,6 +603,10 @@ void addSystemStats(cJSON* data) {
     cJSON_AddBoolToObject(ambient, "present", s_light.present());
     cJSON_AddBoolToObject(ambient, "valid", s_light.valid());
     cJSON_AddNumberToObject(ambient, "lux", static_cast<double>(s_light.lux()));
+    cJSON* charger = cJSON_AddObjectToObject(data, "charger");
+    cJSON_AddBoolToObject(charger, "present", s_context.charger_present);
+    cJSON_AddBoolToObject(charger, "charging", s_context.charger_charging);
+    cJSON_AddBoolToObject(charger, "full", s_context.charger_full);
 
     cJSON* rom = cJSON_AddObjectToObject(data, "rom");
     uint32_t flash_bytes = 0;
@@ -1504,6 +1512,25 @@ void run() {
     }
 #endif
 
+    // IP5306-I2C: its registers are volatile, so the 4.4 V profile has to be
+    // rewritten on every boot. Absent on the legacy board, where it is not fitted.
+    if (bus_ready) {
+        if (s_charger.begin(Board::sharedI2c()) == ESP_OK) {
+            if (s_charger.configure4400() == ESP_OK) {
+                ESP_LOGI(kTag, "IP5306 charger configured for the 4.4 V cell");
+            } else {
+                ESP_LOGW(kTag, "IP5306 charge profile failed; charger keeps its defaults");
+            }
+            if (s_charger.readStatus(s_charger_status) == ESP_OK) {
+                s_context.charger_present = true;
+                s_context.charger_charging = s_charger_status.charging;
+                s_context.charger_full = s_charger_status.full;
+            }
+        } else if (Board::active().pins->peripheral_power_en >= 0) {
+            ESP_LOGW(kTag, "IP5306 not found at 0x75; check the I2C variant and R3/R16");
+        }
+    }
+
     // Optional I2C sensors on the 2026-11-26 board. Both are probed, so a board
     // without them (or the legacy board) simply hides the readings.
     if (bus_ready) {
@@ -1598,6 +1625,15 @@ void run() {
         // window elapsed, so this costs nothing on most frames.
         s_battery.poll(now);
         s_light.poll(now);
+        if (s_charger.ready() && now - s_charger_poll_at >= 2000) {
+            s_charger_poll_at = now;
+            Power::Ip5306Status status;
+            if (s_charger.readStatus(status) == ESP_OK) {
+                s_context.charger_present = true;
+                s_context.charger_charging = status.charging;
+                s_context.charger_full = status.full;
+            }
+        }
         const auto battery = s_battery.snapshot();
         s_context.battery_valid = battery.valid;
         s_context.battery_charging = battery.charging;
@@ -1613,6 +1649,10 @@ void run() {
             }
             if (s_light.valid()) {
                 ESP_LOGI(kTag, "ambient %.0f lx", static_cast<double>(s_light.lux()));
+            }
+            if (s_context.charger_present) {
+                ESP_LOGI(kTag, "charger %s%s", s_context.charger_charging ? "charging" : "idle",
+                         s_context.charger_full ? " (full)" : "");
             }
         }
 
