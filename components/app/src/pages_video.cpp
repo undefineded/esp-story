@@ -10,6 +10,7 @@
 #include "app_services.h"
 #include "app_theme.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "video_player.h"
 #include "display.h"
@@ -366,12 +367,20 @@ struct UiFrameStats {
         if (!report) { report = now; return; }
         if (now - report < 2000000) return;
         const auto lcd = Display::stats();
-        ESP_LOGI("video-ui", "draw n=%u avg=%ums max=%ums gap_avg=%ums gap_max=%ums present=%ums/%ums",
+        // The heap figures ride along because the interesting question is not
+        // "how much is free" but "does it drift while a clip plays": a shrinking
+        // largest block is the first sign of fragmentation that later breaks the
+        // I2S ring.
+        ESP_LOGI("video-ui", "draw n=%u avg=%ums max=%ums gap_avg=%ums gap_max=%ums present=%ums/%ums"
+                 " internal=%u largest=%u psram=%u",
                  static_cast<unsigned>(count), static_cast<unsigned>(total / count),
                  static_cast<unsigned>(worst),
                  static_cast<unsigned>(gaps ? gap_total / gaps : 0),
                  static_cast<unsigned>(gap_worst), static_cast<unsigned>(lcd.last_us),
-                 static_cast<unsigned>(lcd.max_us));
+                 static_cast<unsigned>(lcd.max_us),
+                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                 static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
+                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
         count = total = worst = gaps = gap_total = gap_worst = 0;
         report = now;
     }
