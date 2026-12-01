@@ -18,6 +18,7 @@
 #include "settings_record.h"
 #include "media_records.h"
 #include "parental_policy.h"
+#include "board.h"
 #include "i2c_bus.h"
 #include "fram_device.h"
 #include "config.h"
@@ -34,8 +35,14 @@ void runDiagnostics()
 {
 #if CONFIG_STORYBOX_PERIPHERAL_DIAGNOSTICS
     constexpr const char* tag = "diagnostics";
+    if (Board::powerAcquire() != ESP_OK) {
+        ESP_LOGW(tag, "peripheral rail unavailable; display and storage may fail");
+    }
     Display::begin();
     Fonts::begin();
+    // Keys live behind the shared bus on the new board, so it comes up first.
+    const bool bus_ready = Board::beginSharedI2c() == ESP_OK;
+    (void)bus_ready;  // unused in builds without FRAM/NFC diagnostics
     Input::begin();
     Hall::begin();
 #if CONFIG_STORYBOX_NETWORK_DIAGNOSTICS
@@ -43,28 +50,20 @@ void runDiagnostics()
     const bool wifi_ready = wifi.begin() == ESP_OK;
     unsigned wifi_mode = 0;
 #endif
-#if CONFIG_STORYBOX_FRAM_CONFIRMED || CONFIG_STORYBOX_NFC_DIAGNOSTICS
-    static Board::I2cBus bus;
-    const bool bus_ready = bus.begin() == ESP_OK;
-#endif
 #if CONFIG_STORYBOX_NFC_DIAGNOSTICS
     static NativeNfc::Service nfc;
-    const bool nfc_ready = bus_ready && nfc.begin(bus.handle()) == ESP_OK;
+    const bool nfc_ready = bus_ready && nfc.begin(Board::sharedI2c()) == ESP_OK;
     if (nfc_ready) nfc.setPolling(true);
 #endif
 #if CONFIG_STORYBOX_FRAM_CONFIRMED
-#if CONFIG_STORYBOX_BOARD_REV_20261028
-    static Board::FramDevice fram(Board::rev20261028);
-#else
-    static Board::FramDevice fram(Board::legacy);
-#endif
+    static Board::FramDevice fram(Board::active());
     static Persistence::SettingsStore<Board::FramDevice> settings(fram);
     static Persistence::MediaRecords<Board::FramDevice> records(fram);
     static Persistence::ParentalStore<Board::FramDevice> parental_store(fram);
     Persistence::ParentalPolicy parental;
     bool parental_ready = false;
     bool records_ready = false;
-    bool fram_ready = bus_ready && fram.begin(bus.handle(),true) == ESP_OK;
+    bool fram_ready = bus_ready && fram.begin(Board::sharedI2c(),true) == ESP_OK;
     if (fram_ready) {
         const auto result = settings.load();
         fram_ready = result != Persistence::LoadResult::IoError;

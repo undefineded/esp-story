@@ -2,20 +2,41 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "board_pins.h"
+
 namespace Board {
 enum class FramModel { Mb85rc16, Fm24cl64b };
+
+// One board revision: which pin table applies plus the parts that move between
+// revisions. Nothing here depends on sdkconfig so the host tests can include it;
+// the compile-time selection lives in board.h/board.cpp.
 struct Profile {
     const char* name;
+    const Pins* pins;
     FramModel fram;
     std::size_t fram_capacity;
     uint8_t fram_address;
-    int amplifier_enable;
-    int usb_present;
+    // AT24C512C on the new board; 0 when the board has no EEPROM. The EEPROM is
+    // never write-probed: its 0x50 address collides with the legacy FRAM banks.
+    uint8_t eeprom_address;
+    // TCA8418 7-bit address; 0 when the keys are discrete GPIO inputs.
+    uint8_t key_expander;
+    // 1 or 4 data lines. The new board is wired for 4-bit but bring-up starts at
+    // 1-bit, so the width stays a profile field rather than a compile-time guess.
+    uint8_t sd_width;
 };
-constexpr Profile legacy{"legacy", FramModel::Mb85rc16, 2048, 0x50, -1, -1};
-constexpr Profile rev20261028{"rev_20261028", FramModel::Fm24cl64b, 8192, 0x51, 38, 42};
-constexpr int i2c_sda = 1;
-constexpr int i2c_scl = 2;
+
+// Oldest board: MB85RC16 aliased over 0x50..0x57, discrete keys, encoder.
+constexpr Profile legacy{"legacy", &legacyPins, FramModel::Mb85rc16, 2048, 0x50, 0, 0, 1};
+// Superseded "V2" board. Amplifier enable and USB presence moved, but this
+// firmware has never driven that netlist, so it keeps the legacy input path.
+constexpr Profile rev20261028{"rev_20261028", &rev20261028Pins, FramModel::Fm24cl64b, 8192,
+                               0x51, 0, 0, 1};
+// Board being fabricated in December 2026. FM24CL64B at 0x51 stays the settings
+// store; the AT24C512C at 0x50 is reserved for lower-frequency backups later.
+constexpr Profile rev20261126{"rev_20261126", &rev20261126Pins, FramModel::Fm24cl64b, 8192,
+                               0x51, 0x50, 0x34, 1};
+
 struct Address {
     uint8_t device;
     uint8_t bytes[2];
@@ -35,4 +56,4 @@ inline bool encode(const Profile& profile, std::size_t offset,
     }
     return true;
 }
-}
+}  // namespace Board

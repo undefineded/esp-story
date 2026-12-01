@@ -1,0 +1,9 @@
+# Board being brought up on this branch: 2026-11-26 schematic.
+#
+# Kconfig already defaults to this board, but an existing sdkconfig keeps its
+# previous choice forever - that is how a build silently stays on the legacy
+# pin map. Start a fresh build directory (or delete its sdkconfig) and use this
+# fragment when you need the selection to be explicit.
+CONFIG_STORYBOX_BOARD_REV_20261126=y
+# CONFIG_STORYBOX_BOARD_LEGACY is not set
+# CONFIG_STORYBOX_BOARD_REV_20261028 is not set

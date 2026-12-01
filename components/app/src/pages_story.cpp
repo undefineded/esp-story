@@ -365,8 +365,9 @@ public:
     }
 
     void handle(const Event& event) override {
-        if (event.delta) {
-            stepVolume(event.delta);
+        const int volume = event.delta + event.volume;
+        if (volume) {
+            stepVolume(volume);
             return;
         }
         switch (event.key) {

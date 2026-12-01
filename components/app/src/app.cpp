@@ -13,6 +13,7 @@
 #include "app_services.h"
 #include "app_theme.h"
 #include "ble_service.h"
+#include "board.h"
 #include "cJSON.h"
 #include "config.h"
 #include "display.h"
@@ -1349,12 +1350,14 @@ void drawBoot(const char* title, const char* line) {
 
 void sampleInput(Event& event) {
     const int steps = Input::encoderSteps();
+    const int volume = Input::volumeSteps();
     const auto ok = Input::okEvent();
     const auto next = Input::nextEvent();
     const auto prev = Input::prevEvent();
     const auto set = Input::encEvent();
 
     event.delta = steps;
+    event.volume = volume;
     if (ok == 1) event.key = Key::Ok;
     else if (ok == 2) event.key = Key::OkDouble;
     else if (ok == 3) event.key = Key::OkLong;
@@ -1368,10 +1371,20 @@ void sampleInput(Event& event) {
 
 void run() {
     logHeap("app task start");
+    // U10 gates the panel, the SD card, the microphone and every I2C part on the
+    // new board, so the rail has to be up before Display::begin() touches SPI.
+    if (Board::powerAcquire() != ESP_OK) {
+        ESP_LOGW(kTag, "peripheral rail unavailable; display and storage may fail");
+    }
     Display::begin();
     logHeap("after display");
     Fonts::begin();
     logHeap("after fonts");
+
+    // The I2C bus is shared by the TCA8418 keys, the FRAM and the PN532. Bring
+    // it up before Input: the new board has no GPIO keys to fall back on.
+    const bool bus_ready = Board::beginSharedI2c() == ESP_OK;
+    if (!bus_ready) ESP_LOGW(kTag, "shared I2C bus unavailable");
     Input::begin();
     Hall::begin();
     Ble::begin("StoryBox", makeBleHooks());
@@ -1389,24 +1402,12 @@ void run() {
         false;
 #endif
 
-    // The I2C bus is shared: FRAM and the PN532 sit on it. Create it once here
-    // so NFC stays available even when FRAM is not confirmed.
-    static Board::I2cBus bus;
-    const bool bus_ready = bus.begin() == ESP_OK;
-    if (!bus_ready) ESP_LOGW(kTag, "shared I2C bus unavailable");
-
 #if CONFIG_STORYBOX_FRAM_CONFIRMED
-    static Board::FramDevice fram(
-#if CONFIG_STORYBOX_BOARD_REV_20261028
-        Board::rev20261028
-#else
-        Board::legacy
-#endif
-    );
+    static Board::FramDevice fram(Board::active());
     static Persistence::SettingsStore<Board::FramDevice> settings(fram);
     static Persistence::MediaRecords<Board::FramDevice> records(fram);
     static Persistence::ParentalStore<Board::FramDevice> parental_store(fram);
-    if (bus_ready && fram.begin(bus.handle(), true) == ESP_OK) {
+    if (bus_ready && fram.begin(Board::sharedI2c(), true) == ESP_OK) {
         const auto settings_result = settings.load();
         s_context.fram_ready = settings_result != Persistence::LoadResult::IoError;
         if (s_context.fram_ready) {
@@ -1466,7 +1467,7 @@ void run() {
 #if CONFIG_STORYBOX_NFC
     static NativeNfc::Service nfc;
     const bool nfc_enabled = s_context.settings.nfc != 0;
-    if (bus_ready && nfc.begin(bus.handle(), nfc_enabled) == ESP_OK) {
+    if (bus_ready && nfc.begin(Board::sharedI2c(), nfc_enabled) == ESP_OK) {
         // The host starts polling with nfc.poll, exactly like the Arduino
         // firmware; without a host the radio stays quiet on the shared I2C bus.
         s_nfc.store(&nfc, std::memory_order_release);

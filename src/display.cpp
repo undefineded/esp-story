@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "driver/ledc.h"
 #include "driver/gpio.h"
+#include "board.h"
 static uint32_t millis() { return esp_timer_get_time() / 1000; }
 static bool psramFound() { return esp_psram_get_size() != 0; }
 #endif
@@ -21,6 +22,15 @@ class LGFX : public lgfx::LGFX_Device {
   lgfx::Bus_SPI      _bus;
 public:
   LGFX() {
+#ifdef ARDUINO
+    const int sck = TFT_SCK, mosi = TFT_MOSI, dc = TFT_DC, cs = TFT_CS, rst = TFT_RST;
+#else
+    // Pins come from the board profile so a revision change never leaves a
+    // stale copy of the SPI wiring in this file.
+    const Board::Pins& bp = *Board::active().pins;
+    const int sck = bp.tft_sck, mosi = bp.tft_mosi, dc = bp.tft_dc;
+    const int cs = bp.tft_cs, rst = bp.tft_rst;
+#endif
     {
       auto cfg = _bus.config();
       cfg.spi_host    = SPI2_HOST;      // ESP32-S3 通用 SPI
@@ -29,17 +39,17 @@ public:
       cfg.freq_read   = 16000000;
       cfg.spi_3wire   = true;           // 只写不读
       cfg.use_lock    = true;
-      cfg.pin_sclk    = TFT_SCK;
-      cfg.pin_mosi    = TFT_MOSI;
+      cfg.pin_sclk    = sck;
+      cfg.pin_mosi    = mosi;
       cfg.pin_miso    = -1;
-      cfg.pin_dc      = TFT_DC;
+      cfg.pin_dc      = dc;
       _bus.config(cfg);
       _panel.setBus(&_bus);
     }
     {
       auto cfg = _panel.config();
-      cfg.pin_cs        = TFT_CS;
-      cfg.pin_rst       = TFT_RST;
+      cfg.pin_cs        = cs;
+      cfg.pin_rst       = rst;
       cfg.pin_busy      = -1;
       cfg.panel_width   = 240;
       cfg.panel_height  = 320;
@@ -75,6 +85,14 @@ static const int BL_RES     = TFT_BL_RES;
 static bool      s_blReady  = false;
 static uint8_t   s_blPercent = 100;
 
+static int backlightPin() {
+#ifdef ARDUINO
+  return TFT_BL;
+#else
+  return Board::active().pins->tft_bl;
+#endif
+}
+
 lgfx::LGFX_Device& lcd() { return s_lcd; }
 
 namespace Display {
@@ -103,7 +121,7 @@ void begin() {
 #ifdef ARDUINO
   Serial.printf("[UI] PSRAM canvas: %s\n", s_buffered ? "OK (300 KiB + 10 KiB staging)" : "unavailable, direct rendering");
   const uint32_t blActual = ledcSetup(BL_CHANNEL, BL_FREQ, BL_RES);
-  ledcAttachPin(TFT_BL, BL_CHANNEL);
+  ledcAttachPin(backlightPin(), BL_CHANNEL);
   Serial.printf("[UI] backlight PWM: %u Hz (asked %d), %d-bit\n",
                 (unsigned)blActual, BL_FREQ, BL_RES);
 #else
@@ -116,7 +134,7 @@ void begin() {
   timer.clk_cfg = LEDC_AUTO_CLK;
   ESP_ERROR_CHECK(ledc_timer_config(&timer));
   ledc_channel_config_t channel{};
-  channel.gpio_num = TFT_BL;
+  channel.gpio_num = backlightPin();
   channel.speed_mode = LEDC_LOW_SPEED_MODE;
   channel.channel = static_cast<ledc_channel_t>(BL_CHANNEL);
   channel.timer_sel = LEDC_TIMER_0;
@@ -139,11 +157,11 @@ void setBrightness(uint8_t percent) {
 #endif
   } else {                            // PWM 未就绪时退化为开关
 #ifdef ARDUINO
-    pinMode(TFT_BL, OUTPUT);
-    digitalWrite(TFT_BL, percent > 0 ? HIGH : LOW);
+    pinMode(backlightPin(), OUTPUT);
+    digitalWrite(backlightPin(), percent > 0 ? HIGH : LOW);
 #else
-    ESP_ERROR_CHECK(gpio_set_direction(static_cast<gpio_num_t>(TFT_BL), GPIO_MODE_OUTPUT));
-    ESP_ERROR_CHECK(gpio_set_level(static_cast<gpio_num_t>(TFT_BL), percent > 0));
+    ESP_ERROR_CHECK(gpio_set_direction(static_cast<gpio_num_t>(backlightPin()), GPIO_MODE_OUTPUT));
+    ESP_ERROR_CHECK(gpio_set_level(static_cast<gpio_num_t>(backlightPin()), percent > 0));
 #endif
   }
 }

@@ -13,10 +13,12 @@ menu "StoryBox migration"
         default n
         help
             Sleeps the device after the configured idle minutes when nothing is
-            playing. Wake-up uses EXT1 on the encoder pins (GPIO14/15/21), so
-            only enable it after confirming those pins are wired on the target
-            board; otherwise the device can only be revived by reflashing.
-            Screen-off still works with this option disabled.
+            playing. Wake sources come from the board profile: the encoder pins
+            on the old boards, the SW8 key (GPIO21) on the 2026-11-26 board.
+            A board with a switched peripheral rail additionally needs
+            STORYBOX_POWER_CUTOFF_VERIFIED, otherwise it stays awake instead of
+            sleeping without a proven shutdown order. Screen-off still works with
+            this option disabled.
     config STORYBOX_NFC
         bool "Enable PN532 NFC on the shared I2C bus"
         default y
@@ -40,15 +42,14 @@ menu "StoryBox migration"
     config STORYBOX_NFC_RESET_GPIO
         int "PN532 RSTPD GPIO (-1: not wired)"
         depends on STORYBOX_NFC
+        default 48 if STORYBOX_BOARD_REV_20261126
         default -1
         range -1 48
         help
-            Optional RSTPD line driven before probing. Leave at -1 when RSTPD is
-            tied high on the board. Do not use 48 on the legacy/V1 board: there
-            IO48 is the NEXT key, and the driver would hold the key line high.
-            On the 2026-10-28 V2 schematic RSTPD is IO48 and the keys moved to
-            the TCA8418 expander; confirm the actual board before enabling.
-            The driver leaves the pin as an output high after the reset pulse.
+            RSTPD line driven before probing. The 2026-11-26 board wires it to
+            GPIO48 with a 10 k pull-up, so the profile default is 48 there. Leave
+            at -1 when RSTPD is tied high, and do not use 48 on the legacy board:
+            there IO48 is the NEXT key and the driver would hold that line high.
     config STORYBOX_USB_FILE_WRITES
         bool "Enable diagnostic USB file uploads (not full desktop FS support)"
         depends on STORYBOX_USB_PROTOCOL && STORYBOX_AUDIO_DIAGNOSTICS
@@ -113,10 +114,41 @@ menu "StoryBox migration"
         default "/music/test.mp3"
     choice STORYBOX_BOARD
         prompt "Board profile (confirm against physical hardware)"
-        default STORYBOX_BOARD_LEGACY
+        default STORYBOX_BOARD_REV_20261126
         config STORYBOX_BOARD_LEGACY
             bool "Legacy board (FRAM model unverified)"
         config STORYBOX_BOARD_REV_20261028
             bool "2026-10-28 schematic (assembly unverified)"
+        config STORYBOX_BOARD_REV_20261126
+            bool "2026-11-26 schematic (TCA8418 keys, switched 3V3 on GPIO42)"
+            help
+                The board being fabricated in December 2026. Keys move behind the
+                TCA8418 at 0x34, the amplifier SD_MODE moves to GPIO15, the
+                peripheral rail is switched by GPIO42, SD gains DAT1/2/3 and the
+                hall sensor is gone. Pin tables live in
+                components/board/include/board_pins.h; the netlist cross-check is
+                docs/hardware/rev20261126-pinmap.md.
     endchoice
+
+    config STORYBOX_SD_4BIT
+        bool "Use 4-bit SDMMC (2026-11-26 board only)"
+        depends on STORYBOX_BOARD_REV_20261126
+        default n
+        help
+            The new board wires DAT1/DAT2/DAT3, but bring-up starts at 1-bit.
+            Enable only after the 1-bit path has been read/written for a long
+            session: a bad data line shows up as intermittent mount failures, not
+            as a clean error. DAT3 is not a card-detect switch on this board.
+
+    config STORYBOX_POWER_CUTOFF_VERIFIED
+        bool "Peripheral rail shutdown and wake path verified on this board"
+        default n
+        help
+            Deep sleep on a board with a switched peripheral rail has to mute the
+            amplifier, drop the panel, release SD/I2S/I2C and only then pull the
+            rail enable low - and the wake key has to work with that rail off.
+            Until that sequence is implemented and measured, leaving this off
+            keeps deep sleep disabled on such boards instead of risking a device
+            that only a power cycle can wake.
+
 endmenu

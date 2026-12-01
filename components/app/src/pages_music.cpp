@@ -380,8 +380,11 @@ public:
     }
 
     void handle(const Event& event) override {
-        if (event.delta) {
-            stepVolume(event.delta);
+        // The encoder board reports turns as delta; the new board also has
+        // dedicated MINUS/ADD keys, so both feed volume here.
+        const int volume = event.delta + event.volume;
+        if (volume) {
+            stepVolume(volume);
             return;
         }
         const bool playing = playback().snapshot().state == Audio::PlaybackState::Playing;

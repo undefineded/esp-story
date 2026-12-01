@@ -20,9 +20,10 @@ enum class Key {
 
 struct Event {
     Key key = Key::None;
-    int delta = 0;  // encoder steps this sample, positive = clockwise
+    int delta = 0;   // list/navigation steps this sample, positive = down/clockwise
+    int volume = 0;  // dedicated volume keys (new board); 0 on the encoder board
 
-    bool empty() const { return key == Key::None && delta == 0; }
+    bool empty() const { return key == Key::None && delta == 0 && volume == 0; }
 };
 
 }

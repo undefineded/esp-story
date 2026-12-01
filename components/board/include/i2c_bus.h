@@ -15,4 +15,10 @@ public:
 private:
     i2c_master_bus_handle_t bus_ = nullptr;
 };
+
+// One bus per board. Input (TCA8418) needs it before App creates FRAM/NFC
+// devices, so the board owns this instance and hands out the raw handle.
+// Returns ESP_ERR_INVALID_STATE when called twice with different state.
+esp_err_t beginSharedI2c();
+i2c_master_bus_handle_t sharedI2c();
 }

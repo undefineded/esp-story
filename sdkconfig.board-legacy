@@ -1,0 +1,5 @@
+# Legacy board check: the 2026-10-08 wiring (EC11 encoder, discrete keys,
+# GPIO38 amplifier enable) must keep compiling on this branch.
+CONFIG_STORYBOX_BOARD_LEGACY=y
+# CONFIG_STORYBOX_BOARD_REV_20261028 is not set
+# CONFIG_STORYBOX_BOARD_REV_20261126 is not set

@@ -778,3 +778,35 @@ internal compiler error，因此 USB NFC 镜像改用 O3（等价 `sdkconfig.per
   每 5 s 的心跳会让设备保持唤醒，关闭上位机后才重新开始空闲计时。
 - 注意：本次启动日志里 PN532 探测又变成 `present:false`（I2C 扫描不到 0x24 的
   PN532），与休眠无关；需要检查模块供电/接线后再验证卡片自动播放。
+
+## 2026-12-01 rev20261126 新板迁移起点（分支 `feature/board-rev20261126`）
+
+新固件已提交打板，按《ESP-Story V2 固件优化与迁移建议》的阶段 A 开分支：先把板级、
+输入和电源边界从旧板剥离，RAM 优化与索引重构留到后续批次，避免一次改动同时动硬件和
+数据格式。
+
+- 新增 `components/board/include/board_pins.h`：legacy / rev20261028 / rev20261126 三套
+  引脚表，逐脚对照 `Netlist_Schematic1_2_2026-12-01.enet`；`board_profile.h` 增加
+  EEPROM 0x50、TCA8418 0x34、SD 位宽，移除旧板上散落的 `amplifier_enable=38` 一类定义。
+- 新增 `Board::active()` / `Board::powerAcquire()` / `Board::setAmplifierEnabled()`：
+  GPIO42 受控 3V3 在 `Display::begin()` 之前拉高并等待 20 ms；功放 SD_MODE（GPIO15）
+  在 I2S 通道使能前打开、`stop()` 后关闭。旧板（无受控电源/功放使能）保持空操作。
+- 共享 I2C 改由板级单实例持有（`Board::beginSharedI2c()`），App 在 `Input::begin()`
+  之前创建；TCA8418、FRAM、PN532 共用，不再各自建总线。
+- 新增 TCA8418 驱动与 `input_tca8418.cpp`：8 键按“独立对地开关”处理，GPIO 输入模式 +
+  内部上拉 + 轮询 `GPIO_DAT_STAT1..3`，保留原 `Input::` 事件语义（OK 单击/双击/长按，
+  UP/DOWN 列表步进，LEFT/RIGHT 上下一项，HOME 返回/停止，MINUS/ADD 独立音量）。
+  `app_event.h` 增加 `volume` 字段，只有三个播放页把 delta+volume 当音量，列表页不再
+  被音量键滚动。`Input::begin()` 不再把 14/15/21/39/47/48 配成按键。
+- 显示/SD/I2S 引脚改从板型读取；SD 支持 `CONFIG_STORYBOX_SD_4BIT`，默认仍 1-bit，
+  DAT3 不再当卡检测。新板霍尔为空实现。
+- 深睡：唤醒源来自板型（旧板 14/15/21，新板 GPIO21）；有受控电源域的板子必须打开
+  `CONFIG_STORYBOX_POWER_CUTOFF_VERIFIED` 才允许深睡，否则只熄屏不睡。
+- Kconfig 默认板型切到 `STORYBOX_BOARD_REV_20261126`，新增
+  `sdkconfig.board-rev20261126` / `sdkconfig.board-legacy` 片段与
+  `docs/hardware/rev20261126-pinmap.md`。
+- 构建：新板 `build-nb` 与旧板 `build-legacy-check` 均编译通过；新板镜像
+  `0x292520`，分区余量 68%。**未烧录、未实机验证**：GPIO42 时序、TCA8418 八键、
+  功放爆音、SD 1-bit/4-bit、PN532 复位与 SW8 唤醒都还是待测项。
+- 尚未开始：V4 紧凑索引/字符串池、VirtualList 替换故事/视频全量行、AudioEngine
+  全双工与 PCM 两级缓存、INA226/RTC/BH1750、WakeNet。

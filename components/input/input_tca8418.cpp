@@ -1,0 +1,304 @@
+// Input backend for the 2026-11-26 board: eight keys behind a TCA8418.
+//
+// The product UI still speaks the encoder-era vocabulary (OK / NEXT / PREV /
+// SET plus a rotation delta), so this file maps the new keypad onto it:
+//
+//   UP / DOWN    -> encoderSteps()  (+1 down, -1 up)   list navigation
+//   MINUS / ADD  -> volumeSteps()                       dedicated volume keys
+//   OK           -> okEvent()       click / double / long
+//   LEFT / RIGHT -> prevEvent() / nextEvent()           short and long
+//   HOME         -> encEvent()      short = back/home, long = stop
+//
+// Keeping the mapping here means pages do not change; the only page-side
+// adjustment is that the three player pages add volumeSteps() to their volume
+// handling.
+#include "input.h"
+
+#include <cstdint>
+
+#include "board.h"
+#include "config.h"
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "i2c_bus.h"
+#include "tca8418.h"
+
+namespace {
+
+constexpr const char* kTag = "input";
+
+// The expander is polled, not interrupt driven (INT# is not connected on this
+// board). 8 ms keeps a 25 ms debounce meaningful without loading the 100 kHz bus.
+constexpr uint32_t kScanIntervalMs = 8;
+constexpr uint32_t kDebounceMs = 25;
+// Held navigation/volume keys repeat: 400 ms delay, then every 80 ms.
+constexpr uint32_t kRepeatDelayMs = 400;
+constexpr uint32_t kRepeatPeriodMs = 80;
+constexpr uint32_t kDoubleClickMs = 350;
+
+enum KeyIndex : uint8_t {
+    kDown = 0,
+    kRight,
+    kOk,
+    kLeft,
+    kUp,
+    kMinus,
+    kHome,
+    kAdd,
+    kKeyCount,
+};
+
+struct KeyState {
+    bool stable = false;
+    bool longSent = false;
+    uint32_t edgeMs = 0;
+    uint32_t downMs = 0;
+    uint32_t repeatMs = 0;
+    bool pendingClick = false;  // OK only
+    uint32_t upMs = 0;          // OK only
+};
+
+KeyState s_keys[kKeyCount];
+Board::Tca8418 s_expander;
+bool s_ready = false;
+uint8_t s_pressed = 0;
+uint32_t s_sampledAt = 0;
+bool s_have_sample = false;
+unsigned s_read_failures = 0;
+
+bool s_locked = false;
+uint32_t s_unlockAt = 0;
+uint32_t s_activityMs = 0;
+uint32_t s_swallowUntil = 0;
+
+uint32_t millis() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
+
+void touch(uint32_t now) { s_activityMs = now; }
+
+bool inputsSuppressed() {
+    return s_locked || (s_unlockAt && (uint32_t)(millis() - s_unlockAt) < 500) ||
+           (int32_t)(s_swallowUntil - millis()) > 0;
+}
+
+bool bitSet(uint8_t mask, KeyIndex key) {
+    return (mask & (uint8_t{1} << static_cast<uint8_t>(key))) != 0;
+}
+
+// Returns false when the bus read failed; the previous key state is kept so a
+// transient I2C error cannot fabricate a release in the middle of a long press.
+bool refresh(uint8_t& mask) {
+    const uint32_t now = millis();
+    if (s_have_sample && now - s_sampledAt < kScanIntervalMs) {
+        mask = s_pressed;
+        return true;
+    }
+    s_sampledAt = now;
+    s_have_sample = true;
+    if (!s_ready) {
+        s_pressed = 0;
+        mask = 0;
+        return true;
+    }
+    uint8_t rows = 0xFF;
+    uint8_t cols = 0xFF;
+    const esp_err_t result = s_expander.read(rows, cols);
+    if (result != ESP_OK) {
+        if (s_read_failures < 3) {
+            ESP_LOGW(kTag, "TCA8418 read failed: %s", esp_err_to_name(result));
+        }
+        ++s_read_failures;
+        mask = s_pressed;
+        return false;
+    }
+    if (s_read_failures) {
+        ESP_LOGI(kTag, "TCA8418 recovered after %u failed reads", s_read_failures);
+        s_read_failures = 0;
+    }
+    // A pressed key pulls its row/column to ground, so the status bit is 0.
+    s_pressed = static_cast<uint8_t>((~rows & 0x1F) | ((~cols & 0x07) << 5));
+    mask = s_pressed;
+    return true;
+}
+
+// Debounced edge detection. bit0 = accepted press, bit1 = accepted release.
+uint8_t updateKey(KeyIndex index, bool current, uint32_t now) {
+    KeyState& key = s_keys[index];
+    uint8_t edges = 0;
+    if (current != key.stable && now - key.edgeMs > kDebounceMs) {
+        key.edgeMs = now;
+        key.stable = current;
+        touch(now);
+        if (current) {
+            key.downMs = now;
+            key.repeatMs = now;
+            key.longSent = false;
+            edges |= 1;
+        } else {
+            key.upMs = now;
+            edges |= 2;
+        }
+    }
+    return edges;
+}
+
+int8_t navEvent(KeyIndex index) {
+    uint8_t mask = 0;
+    if (!refresh(mask)) return 0;
+    const uint32_t now = millis();
+    KeyState& key = s_keys[index];
+    const uint8_t edges = updateKey(index, bitSet(mask, index), now);
+    int8_t event = 0;
+    if ((edges & 2) && !key.longSent) event = 1;
+    if (key.stable && !key.longSent && now - key.downMs >= NAV_LONG_MS) {
+        key.longSent = true;
+        event = 2;
+    }
+    return inputsSuppressed() ? 0 : event;
+}
+
+int8_t okEvent() {
+    uint8_t mask = 0;
+    if (!refresh(mask)) return 0;
+    const uint32_t now = millis();
+    KeyState& key = s_keys[kOk];
+    const uint8_t edges = updateKey(kOk, bitSet(mask, kOk), now);
+    int8_t event = 0;
+    if (edges & 1) {
+        if (key.pendingClick && now - key.upMs < kDoubleClickMs) {
+            key.pendingClick = false;
+            event = 2;
+        } else {
+            key.pendingClick = true;
+        }
+    }
+    if (key.stable && !key.longSent && now - key.downMs >= OK_LONG_MS) {
+        key.longSent = true;
+        key.pendingClick = false;
+        event = 3;
+    }
+    if (key.pendingClick && !key.stable && now - key.upMs >= kDoubleClickMs) {
+        key.pendingClick = false;
+        event = 1;
+    }
+    return inputsSuppressed() ? 0 : event;
+}
+
+int stepKey(KeyIndex index, int direction) {
+    uint8_t mask = 0;
+    if (!refresh(mask)) return 0;
+    const uint32_t now = millis();
+    KeyState& key = s_keys[index];
+    const uint8_t edges = updateKey(index, bitSet(mask, index), now);
+    int steps = 0;
+    if (edges & 1) steps += direction;
+    if (key.stable && now - key.downMs >= kRepeatDelayMs &&
+        now - key.repeatMs >= kRepeatPeriodMs) {
+        key.repeatMs = now;
+        steps += direction;
+        touch(now);
+    }
+    return steps;
+}
+
+}  // namespace
+
+namespace Input {
+
+void begin() {
+    s_activityMs = millis();
+    const uint8_t address = Board::active().key_expander;
+    if (!address) {
+        ESP_LOGE(kTag, "%s has no key expander in its profile", Board::active().name);
+        return;
+    }
+    i2c_master_bus_handle_t bus = Board::sharedI2c();
+    if (!bus) {
+        ESP_LOGE(kTag, "shared I2C bus missing; call Board::beginSharedI2c() first");
+        return;
+    }
+    s_ready = s_expander.begin(bus, address) == ESP_OK;
+    if (!s_ready) {
+        ESP_LOGW(kTag, "keys unavailable; the UI will ignore input until reset");
+        return;
+    }
+    ESP_LOGI(kTag, "keys: UP/DOWN=nav MINUS/ADD=volume OK=select LEFT/RIGHT=prev/next HOME=back");
+}
+
+int8_t nextEvent() { return navEvent(kRight); }
+int8_t prevEvent() { return navEvent(kLeft); }
+int8_t encEvent() { return navEvent(kHome); }
+int8_t okEvent() { return ::okEvent(); }
+
+int encoderSteps() {
+    const int steps = stepKey(kUp, -1) + stepKey(kDown, 1);
+    if (inputsSuppressed()) return 0;
+    return steps;
+}
+
+int volumeSteps() {
+    const int steps = stepKey(kMinus, -1) + stepKey(kAdd, 1);
+    if (inputsSuppressed()) return 0;
+    return steps;
+}
+
+// Screen-off loop: consume every key so long-press timers stay in sync and only
+// the activity timestamp escapes.
+void poll() {
+    uint8_t mask = 0;
+    if (!refresh(mask)) return;
+    const uint32_t now = millis();
+    for (uint8_t i = 0; i < kKeyCount; ++i) {
+        updateKey(static_cast<KeyIndex>(i), bitSet(mask, static_cast<KeyIndex>(i)), now);
+    }
+    s_keys[kOk].pendingClick = false;
+}
+
+uint32_t lastActivityMs() { return s_activityMs; }
+
+void swallowFor(uint32_t ms) { s_swallowUntil = millis() + ms; }
+
+void setLocked(bool locked) {
+    if (locked == s_locked) return;
+    s_locked = locked;
+    if (locked) {
+        s_unlockAt = 0;
+    } else {
+        s_unlockAt = millis();
+    }
+    ESP_LOGI(kTag, "%s", locked ? "child lock" : "unlock");
+}
+
+bool childUnlockHeld() {
+    static bool comboDown = false;
+    static bool fired = false;
+    static uint32_t comboAt = 0;
+
+    if (!s_locked) {
+        comboDown = false;
+        fired = false;
+        return false;
+    }
+    uint8_t mask = 0;
+    if (!refresh(mask)) return false;
+    const bool both = bitSet(mask, kOk) && bitSet(mask, kRight);
+    const uint32_t now = millis();
+    if (!both) {
+        comboDown = false;
+        fired = false;
+        return false;
+    }
+    if (!comboDown) {
+        comboDown = true;
+        comboAt = now;
+        fired = false;
+        return false;
+    }
+    if (!fired && now - comboAt >= CHILD_UNLOCK_MS) {
+        fired = true;
+        return true;
+    }
+    return false;
+}
+
+}  // namespace Input

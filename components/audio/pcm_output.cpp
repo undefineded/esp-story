@@ -1,6 +1,7 @@
 #include "pcm_output.h"
 #include <algorithm>
 #include <limits>
+#include "board.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 namespace Audio {
@@ -86,15 +87,22 @@ esp_err_t PcmOutput::begin(uint32_t sample_rate, uint32_t total_frames) {
     i2s_std_config_t config{};
     config.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate);
     config.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+    const Board::Pins& pins = *Board::active().pins;
     config.gpio_cfg.mclk = I2S_GPIO_UNUSED;
-    config.gpio_cfg.bclk = GPIO_NUM_16;
-    config.gpio_cfg.ws = GPIO_NUM_17;
-    config.gpio_cfg.dout = GPIO_NUM_18;
+    config.gpio_cfg.bclk = static_cast<gpio_num_t>(pins.i2s_bclk);
+    config.gpio_cfg.ws = static_cast<gpio_num_t>(pins.i2s_ws);
+    config.gpio_cfg.dout = static_cast<gpio_num_t>(pins.i2s_dout);
+    // RX (ICS-43434) is not opened yet: the microphone joins when AudioEngine
+    // owns both directions, not with a second channel on I2S_NUM_0.
     config.gpio_cfg.din = I2S_GPIO_UNUSED;
     result = i2s_channel_init_std_mode(channel_, &config);
+    // SD_MODE is pulled low on the board; raise it only now, so the amplifier
+    // cannot pop while the channel is still being configured.
+    if (result == ESP_OK) result = Board::setAmplifierEnabled(true);
     if (result == ESP_OK) result = i2s_channel_enable(channel_);
     if (result != ESP_OK) {
         ESP_LOGE(kTag, "i2s setup: %s", esp_err_to_name(result));
+        Board::setAmplifierEnabled(false);
         i2s_del_channel(channel_);
         channel_ = nullptr;
         return result;
@@ -139,7 +147,10 @@ esp_err_t PcmOutput::write(const int16_t* samples, std::size_t frames,
     return ESP_OK;
 }
 esp_err_t PcmOutput::stop() {
-    if (!channel_) return ESP_OK;
+    if (!channel_) {
+        Board::setAmplifierEnabled(false);
+        return ESP_OK;
+    }
     if (enabled_) {
         const auto result = i2s_channel_disable(channel_);
         // INVALID_STATE means the channel is not running any more: refusing to
@@ -157,6 +168,8 @@ esp_err_t PcmOutput::stop() {
     } else {
         ESP_LOGE(kTag, "i2s delete: %s", esp_err_to_name(result));
     }
+    // Mute after the channel is gone: cutting SD_MODE mid-waveform is audible.
+    Board::setAmplifierEnabled(false);
     return result;
 }
 }

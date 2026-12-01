@@ -449,8 +449,9 @@ public:
 
     void handle(const Event& event) override {
         last_action_ms_ = nowMs();
-        if (event.delta) {
-            stepVolume(event.delta);
+        const int volume = event.delta + event.volume;
+        if (volume) {
+            stepVolume(volume);
             volume_until_ms_ = last_action_ms_;
             invalidate();
             return;

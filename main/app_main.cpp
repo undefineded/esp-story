@@ -1,4 +1,5 @@
 #include "app.h"
+#include "board.h"
 #include "diagnostics.h"
 #include "usb_transport.h"
 #include "sdkconfig.h"
@@ -33,13 +34,9 @@ extern "C" void app_main()
 #if CONFIG_STORYBOX_USB_PROTOCOL
     ESP_ERROR_CHECK(Host::startUsb());
 #endif
-#if CONFIG_STORYBOX_BOARD_REV_20261028
-    constexpr const char *board = "rev_20261028 (unverified)";
-#else
-    constexpr const char *board = "legacy (unverified)";
-#endif
     ESP_LOGI(tag, "board=%s; IDF=%s; reset=%d",
-             board, esp_get_idf_version(), static_cast<int>(esp_reset_reason()));
+             Board::active().name, esp_get_idf_version(),
+             static_cast<int>(esp_reset_reason()));
     uint32_t flash_bytes = 0;
     const esp_err_t result = esp_flash_get_size(nullptr, &flash_bytes);
     if (result == ESP_OK) {

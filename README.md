@@ -18,16 +18,19 @@
 
 ## 硬件
 
-| 部件 | 默认引脚 |
+默认板型已切到 `rev20261126`（2026-12 打板），旧板仍可通过 `STORYBOX_BOARD_LEGACY` 编译。
+
+| 部件 | rev20261126 |
 | --- | --- |
 | ST7789 SPI | SCK 5、MOSI 4、DC 6、RST 7、CS 8、背光 9 |
-| TF 卡 SDMMC 1-bit | CLK 12、CMD 11、DAT0 13 |
-| I2S 功放 | BCLK 16、LRC 17、DOUT 18 |
-| OK / NEXT / LAST | 47 / 48 / 39 |
-| 编码器 A / B / SET | 14 / 15 / 21 |
-| 霍尔 / I2C SDA / SCL | 40 / 1 / 2 |
+| TF 卡 SDMMC | CLK 12、CMD 11、DAT0/1/2/3 = 13/14/38/10（默认 1-bit） |
+| I2S 功放 | BCLK 16、LRC 17、DOUT 18，SD_MODE 15 |
+| 麦克风 ICS-43434 | 共用 BCLK/WS，数据 47 |
+| 按键 | TCA8418 @0x34：UP/DOWN/LEFT/RIGHT/OK + MINUS/HOME/ADD |
+| 电源域 / 唤醒 | 外设 3V3 使能 42；SW8 唤醒 21 |
+| NFC / I2C | PN532 IRQ 39、RSTPD 48；SDA 1、SCL 2 |
 
-板型选项和完整定义见 [src/config.h](src/config.h) 与 [components/board](components/board)。默认配置针对 16 MB Flash、八线 PSRAM；FRAM 和 PN532 共用 I2C，具体设备与引脚须按实际板卡确认。
+逐脚核对、I2C 地址和待实机确认项见 [rev20261126 引脚表](docs/hardware/rev20261126-pinmap.md)。旧板的编码器、霍尔、GPIO38 功放使能等配置只保留在 `legacy` 档案中。板型与引脚定义在 [components/board/include/board_pins.h](components/board/include/board_pins.h)，不要再从 `src/config.h` 推断新板接线。
 
 ## 构建与烧录
 
@@ -37,6 +40,13 @@
 idf.py set-target esp32s3
 idf.py build
 idf.py -p PORT flash monitor
+```
+
+默认板型是 `rev20261126`。已有 `sdkconfig`（例如 `build/sdkconfig`）会一直保留旧的板型选择，不会因为 Kconfig 默认值改变而切换；迁移到新板时请新建构建目录或先删除该 `sdkconfig`：
+
+```sh
+idf.py -B build-rev20261126 -D SDKCONFIG=build-rev20261126/sdkconfig \
+  -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.board-rev20261126' build
 ```
 
 将 `PORT` 换成实际串口，例如 Linux 的 `/dev/ttyACM0` 或 Windows 的 `COM7`。默认配置使用 `sdkconfig.defaults` 和 `partitions.csv`；已有 `sdkconfig` 不会因为 defaults 更新而自动重置。
