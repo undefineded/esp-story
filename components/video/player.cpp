@@ -67,6 +67,10 @@ uint32_t working_serial = 0;
 int64_t working_requested_at = 0;
 int64_t opened_at = 0;
 std::atomic<uint32_t> first_frame_ms{0}, copy_us{0};
+#if CONFIG_STORYBOX_VIDEO_DIAG
+int64_t fb_last_us = 0, fb_report_us = 0;
+uint32_t fb_frames = 0, fb_gap_max_us = 0, fb_copy_max_us = 0;
+#endif
 Status timings;
 bool closeSync(bool drain_audio = false);
 bool openSync(Storage::AccessGate&, Audio::Playback&, const std::string&);
@@ -132,23 +136,28 @@ esp_video_render_err_t writeFb(void*, esp_video_render_fb_t* fb,
     // starving us" apart from "the UI cannot draw fast enough". The renderer
     // resets its rate control once a frame is 3 periods late, so the max gap
     // here should stay near 1000/fps.
-    static int64_t last_us = 0, report_us = 0;
-    static uint32_t frames = 0, gap_max_us = 0;
     const int64_t now = esp_timer_get_time();
-    if (last_us) {
-        const auto gap = static_cast<uint32_t>(now - last_us);
-        if (gap > gap_max_us) gap_max_us = gap;
+    if (fb_last_us) {
+        const auto gap = static_cast<uint32_t>(now - fb_last_us);
+        if (gap > fb_gap_max_us) fb_gap_max_us = gap;
     }
-    last_us = now;
-    ++frames;
-    if (!report_us) report_us = now;
-    else if (now - report_us >= 2000000) {
+    fb_last_us = now;
+    ++fb_frames;
+    const auto copy = copy_us.load();
+    if (copy > fb_copy_max_us) fb_copy_max_us = copy;
+    if (!fb_report_us) fb_report_us = now;
+    else if (now - fb_report_us >= 2000000) {
+        // fps from the real window, not frames/2: the report fires on the first
+        // frame after the period, so the window is >= 2 s, never exactly 2 s.
+        const auto window_us = now - fb_report_us;
+        const auto fps = static_cast<unsigned>(fb_frames * 1000000LL / window_us);
         ESP_LOGI("video", "fb frames=%u/s gap_max=%ums copy_max=%uus",
-                 static_cast<unsigned>(frames / 2), static_cast<unsigned>(gap_max_us / 1000),
-                 static_cast<unsigned>(copy_us.load()));
-        frames = 0;
-        gap_max_us = 0;
-        report_us = now;
+                 fps, static_cast<unsigned>(fb_gap_max_us / 1000),
+                 static_cast<unsigned>(fb_copy_max_us));
+        fb_frames = 0;
+        fb_gap_max_us = 0;
+        fb_copy_max_us = 0;
+        fb_report_us = now;
     }
 #endif  // CONFIG_STORYBOX_VIDEO_DIAG
     return ok ? ESP_VIDEO_RENDER_ERR_OK : ESP_VIDEO_RENDER_ERR_FAIL;
@@ -253,6 +262,10 @@ bool openSync(Storage::AccessGate& gate, Audio::Playback& audio, const std::stri
     if (!framebuffer || !mailbox[0] || !mailbox[1] || !mailbox[2]) return fail("视频需要 PSRAM");
     std::memset(framebuffer, 0, Bytes);
     latest.attach(mailbox[0], mailbox[1], mailbox[2], Bytes);
+#if CONFIG_STORYBOX_VIDEO_DIAG
+    fb_last_us = fb_report_us = 0;
+    fb_frames = fb_gap_max_us = fb_copy_max_us = 0;
+#endif
     if (!defaults_registered) {
         media_lib_add_default_adapter();
         // Registries are process-global and shared with the MP3 service. Never unregister on page exit.

@@ -371,7 +371,7 @@ struct UiFrameStats {
         // "how much is free" but "does it drift while a clip plays": a shrinking
         // largest block is the first sign of fragmentation that later breaks the
         // I2S ring.
-        ESP_LOGI("video-ui", "draw n=%u avg=%ums max=%ums gap_avg=%ums gap_max=%ums present=%ums/%ums"
+        ESP_LOGI("video-ui", "draw n=%u avg=%ums max=%ums gap_avg=%ums gap_max=%ums present=%uus/%uus"
                  " internal=%u largest=%u psram=%u",
                  static_cast<unsigned>(count), static_cast<unsigned>(total / count),
                  static_cast<unsigned>(worst),

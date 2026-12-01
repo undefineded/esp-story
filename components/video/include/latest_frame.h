@@ -66,17 +66,22 @@ public:
     bool pending() const { return pending_; }
     template<class Visitor> bool visit(Visitor visitor) {
         uint8_t* snapshot = nullptr;
+        uint32_t published = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!readable_ || !available_) return false;
             snapshot = readable_;
             reading_ = snapshot;
+            published = frames_;
         }
         visitor(snapshot);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (reading_ == snapshot) reading_ = nullptr;
-            pending_ = false;
+            // A frame published while the visitor was drawing must stay pending:
+            // clearing it unconditionally dropped the notification, so the next
+            // refresh waited for yet another frame instead of showing this one.
+            pending_ = (frames_ != published);
         }
         return true;
     }

@@ -102,6 +102,14 @@ esp_err_t PcmOutput::begin(uint32_t sample_rate, uint32_t total_frames) {
     capacity_ = total_frames;
     rate_ = sample_rate;
     enabled_ = true;
+#if CONFIG_STORYBOX_VIDEO_DIAG
+    // A new playback session must not inherit the previous window, otherwise the
+    // first report after a clip switch shows a gap from before the switch.
+    s_calls = s_blocked = s_block_max_us = 0;
+    s_block_total_us = 0;
+    s_frames = 0;
+    s_report_us = 0;
+#endif
     return ESP_OK;
 }
 esp_err_t PcmOutput::write(const int16_t* samples, std::size_t frames,
