@@ -44,9 +44,11 @@ public:
     esp_err_t begin(i2c_master_bus_handle_t bus, uint8_t address = 0x75);
     bool ready() const { return device_ != nullptr; }
 
-    // Writes the 4.4 V profile used by the current cell: 4.4 V cell setting,
-    // +14 mV CV boost, 4.38 V full-stop, 200 mA termination, 4.8 V charge loop.
+    // Charge ceiling used by the current build. The cell is a 4.4 V semi-solid
+    // type, but the ceiling is deliberately held at 4.35 V for cycle life.
     // Reserved bits are preserved with read-modify-write.
+    esp_err_t configure4350();
+    // Same profile at the cell's nominal 4.4 V, kept for comparison builds.
     esp_err_t configure4400();
 
     // Same as above for a cell whose charge cutoff is one of 4.2/4.3/4.35/4.4 V.

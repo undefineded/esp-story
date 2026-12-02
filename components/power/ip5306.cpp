@@ -34,7 +34,7 @@ struct CellProfile {
 
 // The datasheet recommends +14 mV CV boost for 4.30/4.35/4.4 V cells and
 // +28 mV for 4.2 V. The full-stop code 10 keeps ~20 mV of headroom below the
-// nominal cutoff (4.185/4.29/4.335/4.38 V), which is a compromise between the
+// nominal cutoff (4.185/4.29/4.335/4.38 V, 15-20 mV), a compromise between the
 // recommended conservative 01/00 codes and full capacity.
 constexpr CellProfile kCells[] = {
     {4.20f, 4.185f, 0b00, 0b10, 0b10},
@@ -144,6 +144,8 @@ esp_err_t Ip5306::configure(float cutoff_v) {
              cell->boost_code == 0b10 ? 28u : cell->boost_code == 0b01 ? 14u : 0u);
     return ESP_OK;
 }
+
+esp_err_t Ip5306::configure4350() { return configure(4.35f); }
 
 esp_err_t Ip5306::configure4400() { return configure(4.40f); }
 

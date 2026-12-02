@@ -1512,12 +1512,12 @@ void run() {
     }
 #endif
 
-    // IP5306-I2C: its registers are volatile, so the 4.4 V profile has to be
+    // IP5306-I2C: its registers are volatile, so the charge ceiling has to be
     // rewritten on every boot. Absent on the legacy board, where it is not fitted.
     if (bus_ready) {
         if (s_charger.begin(Board::sharedI2c()) == ESP_OK) {
-            if (s_charger.configure4400() == ESP_OK) {
-                ESP_LOGI(kTag, "IP5306 charger configured for the 4.4 V cell");
+            if (s_charger.configure4350() == ESP_OK) {
+                ESP_LOGI(kTag, "IP5306 charger configured: 4.35 V ceiling");
             } else {
                 ESP_LOGW(kTag, "IP5306 charge profile failed; charger keeps its defaults");
             }
