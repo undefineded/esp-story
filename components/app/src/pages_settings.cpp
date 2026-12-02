@@ -17,8 +17,8 @@
 namespace App {
 namespace {
 
-// 11 = 显示绑定码, 12 = 资源占用.
-constexpr int kItemCount = 12;
+// 11 = 显示绑定码, 12 = 资源占用, 13 = 鸟叫合成.
+constexpr int kItemCount = 13;
 constexpr int kVisibleRows = 4;
 constexpr int kRowY = 34;
 constexpr int kRowHeight = 44;
@@ -179,8 +179,11 @@ public:
                 case 10:
                     drawRow(g, y, "显示绑定码", "单击查看", is_selected, -1);
                     break;
-                default:
+                case 11:
                     drawRow(g, y, "资源占用", "RAM PSRAM Flash", is_selected, -1);
+                    break;
+                default:
+                    drawRow(g, y, "鸟叫合成", "2423 种", is_selected, -1);
                     break;
             }
         }
@@ -280,6 +283,7 @@ private:
             case 9: openParentalSettings(); break;
             case 10: openBindCode(); break;
             case 11: pushPage(createResourcePage()); break;
+            case 12: pushPage(createBirdPage()); break;
             default: break;
         }
     }

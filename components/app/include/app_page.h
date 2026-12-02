@@ -39,6 +39,7 @@ Page* createVideoPlayerPage();
 Page* createBindCodePage();
 Page* createResourcePage();
 Page* createParentalPage();
+Page* createBirdPage();
 Page* createPinEntryPage();
 
 // Navigation stack helpers.

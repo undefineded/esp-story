@@ -9,6 +9,7 @@
 #include "app_page.h"
 #include "app_services.h"
 #include "app_theme.h"
+#include "bird_player.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -419,6 +420,8 @@ public:
         // file at runtime, so prefer it when the user picked "高度铺满".
         const bool use_fill = ctx().settings.video_fit == 1 && !entry.fill_path.empty();
         runtime_fit_ = ctx().settings.video_fit == 1 && entry.fill_path.empty();
+        // Free I2S if the bird page is still holding it.
+        Bird::player().stop();
         Video::setVolume(ctx().volume);
         Video::setEq(static_cast<Audio::EqPreset>(ctx().settings.eq));
         if (!Video::open(storageGate(), playback(),

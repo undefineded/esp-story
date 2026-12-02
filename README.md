@@ -98,6 +98,7 @@ components/video/     esp_player 控制任务、帧邮箱和视频目录
 components/display/   显示适配；src/display.cpp 实现画布和 DMA 提交
 components/battery/   INA226 电量采样（电压/电流/功率/百分比）
 components/sensor/    BH1750 环境光采样（非阻塞单次测量）
+components/bird/      Lyrebird 鸟鸣合成（2423 种，非商业 CC BY-NC-SA）
 components/storage/   SD 访问租约、文件会话与上传事务
 components/media/     音乐/故事目录与索引缓存
 components/ble/       NimBLE 控制；components/hostlink/ 为 USB 协议

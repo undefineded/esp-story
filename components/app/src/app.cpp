@@ -13,6 +13,7 @@
 #include "app_services.h"
 #include "app_theme.h"
 #include "battery_monitor.h"
+#include "bird_player.h"
 #include "ble_service.h"
 #include "board.h"
 #include "cJSON.h"
@@ -1911,6 +1912,9 @@ void rememberSession(const Media::Track* track) {
 }  // namespace
 
 bool playCurrentAt(uint32_t offset_bytes, uint32_t seconds, bool auto_start) {
+    // The bird page owns I2S while it is open; release it before the decoder
+    // tries to open the same channel (a BLE play command can arrive there).
+    Bird::player().stop();
     const auto* track = g_playlist.current();
     if (!track) return false;
     if (!playbackAllowed()) {
