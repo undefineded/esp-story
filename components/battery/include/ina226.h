@@ -42,7 +42,6 @@ private:
 
     i2c_master_dev_handle_t device_ = nullptr;
     float current_lsb_a_ = 0;
-    float power_lsb_w_ = 0;
 };
 
 }  // namespace Battery

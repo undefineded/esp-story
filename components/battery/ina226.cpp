@@ -3,6 +3,8 @@
 #include <cmath>
 
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 namespace Battery {
 namespace {
@@ -12,7 +14,6 @@ constexpr const char* kTag = "ina226";
 constexpr uint8_t kRegConfig = 0x00;
 constexpr uint8_t kRegShunt = 0x01;
 constexpr uint8_t kRegBus = 0x02;
-constexpr uint8_t kRegPower = 0x03;
 constexpr uint8_t kRegCurrent = 0x04;
 constexpr uint8_t kRegCalibration = 0x05;
 constexpr uint8_t kRegManufacturer = 0xFE;
@@ -21,10 +22,13 @@ constexpr uint8_t kRegDie = 0xFF;
 constexpr uint16_t kManufacturerTi = 0x5449;  // "TI"
 constexpr uint16_t kDieIna226 = 0x2260;
 
-// AVG = 16, VBUSCT = 280 us, VSHCT = 1.1 ms, continuous shunt+bus. Averaging
-// matters here: a 10 mOhm shunt at a few hundred mA produces only a handful of
-// shunt LSBs, so a single conversion would be mostly noise.
+// 0x4527 = AVG=010 (16 samples), VBUSCT=100 (1.1 ms), VSHCT=100 (1.1 ms),
+// MODE=111 (continuous shunt and bus). One averaged round therefore takes
+// 16 * (1.1 + 1.1) ms = 35.2 ms. Averaging matters here: a 10 mOhm shunt at a
+// few hundred mA produces only a handful of shunt LSBs, so a single conversion
+// would be mostly noise.
 constexpr uint16_t kConfigDefault = 0x4527;
+constexpr uint32_t kConversionMs = 40;  // one averaged round plus margin
 
 constexpr float kBusLsbV = 0.00125f;      // 1.25 mV
 constexpr float kShuntLsbV = 0.0000025f;  // 2.5 uV
@@ -101,7 +105,6 @@ esp_err_t Ina226::begin(i2c_master_bus_handle_t bus, uint8_t address, float shun
         close();
         return ESP_ERR_INVALID_ARG;
     }
-    power_lsb_w_ = 25.0f * current_lsb_a_;
 
     result = write16(kRegConfig, kConfigDefault);
     if (result == ESP_OK) result = write16(kRegCalibration, static_cast<uint16_t>(calibration));
@@ -122,24 +125,31 @@ esp_err_t Ina226::begin(i2c_master_bus_handle_t bus, uint8_t address, float shun
     ESP_LOGI(kTag, "0x%02X ready: %.0f mOhm shunt, %.3f mA/LSB, CAL=%ld", static_cast<unsigned>(address),
              static_cast<double>(shunt_ohms * 1000.0f),
              static_cast<double>(current_lsb_a_ * 1000.0f), calibration);
+
+    // The output registers still hold their reset value until the first averaged
+    // round finishes, so an immediate read reports 0 V / 0 A as if the pack were
+    // empty. Wait one conversion here; it costs 40 ms of boot and makes every
+    // later poll a real measurement.
+    vTaskDelay(pdMS_TO_TICKS(kConversionMs));
     return ESP_OK;
 }
 
 esp_err_t Ina226::read(Reading& out) {
     uint16_t bus_raw = 0;
-    uint16_t power_raw = 0;
     int16_t shunt_raw = 0;
     int16_t current_raw = 0;
+    // The on-chip power register is unsigned and only valid while current and
+    // bus come from the same conversion. Deriving power here keeps the sign for
+    // discharge and saves one register round-trip on the shared bus.
     esp_err_t result = read16(kRegBus, bus_raw);
     if (result == ESP_OK) result = readSigned16(kRegShunt, shunt_raw);
     if (result == ESP_OK) result = readSigned16(kRegCurrent, current_raw);
-    if (result == ESP_OK) result = read16(kRegPower, power_raw);
     if (result != ESP_OK) return result;
 
     out.bus_voltage_v = static_cast<float>(bus_raw) * kBusLsbV;
     out.shunt_voltage_mv = static_cast<float>(shunt_raw) * kShuntLsbV * 1000.0f;
     out.current_a = static_cast<float>(current_raw) * current_lsb_a_;
-    out.power_w = static_cast<float>(power_raw) * power_lsb_w_;
+    out.power_w = out.bus_voltage_v * out.current_a;
     return ESP_OK;
 }
 
