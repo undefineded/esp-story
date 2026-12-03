@@ -36,6 +36,9 @@ constexpr uint32_t kDebounceMs = 25;
 constexpr uint32_t kRepeatDelayMs = 400;
 constexpr uint32_t kRepeatPeriodMs = 80;
 constexpr uint32_t kDoubleClickMs = 350;
+// Retry cadence for an expander that failed at boot or dropped off the bus.
+constexpr uint32_t kRecoveryRetryMs = 2000;
+constexpr unsigned kFailureLogLimit = 3;
 
 enum KeyIndex : uint8_t {
     kDown = 0,
@@ -62,10 +65,20 @@ struct KeyState {
 KeyState s_keys[kKeyCount];
 Board::Tca8418 s_expander;
 bool s_ready = false;
-uint8_t s_pressed = 0;
-uint32_t s_sampledAt = 0;
-bool s_have_sample = false;
+i2c_master_bus_handle_t s_bus = nullptr;
+uint8_t s_address = 0;
+uint32_t s_recover_at = 0;
 unsigned s_read_failures = 0;
+
+// One cache slot for the whole 8-key bank. `at` always advances so a failing
+// bus is retried at the scan interval instead of on every call, while `valid`
+// records whether that transaction actually produced a sample.
+struct Sample {
+    uint8_t mask = 0;
+    uint32_t at = 0;
+    bool valid = false;
+};
+Sample s_sample;
 
 bool s_locked = false;
 uint32_t s_unlockAt = 0;
@@ -85,30 +98,69 @@ bool bitSet(uint8_t mask, KeyIndex key) {
     return (mask & (uint8_t{1} << static_cast<uint8_t>(key))) != 0;
 }
 
-// Returns false when the bus read failed; the previous key state is kept so a
-// transient I2C error cannot fabricate a release in the middle of a long press.
+// Bring the debounce state back in line with what is actually held. The edges
+// that happened while the bus was down are gone, so a key that is down at this
+// moment must not turn into a press, a click or a long press.
+void resyncBaseline(uint8_t mask, uint32_t now) {
+    for (uint8_t i = 0; i < kKeyCount; ++i) {
+        KeyState& key = s_keys[i];
+        const bool pressed = bitSet(mask, static_cast<KeyIndex>(i));
+        key.stable = pressed;
+        key.edgeMs = now;
+        key.longSent = pressed;
+        key.pendingClick = false;
+        key.downMs = now;
+        key.repeatMs = now;
+        key.upMs = now;
+    }
+}
+
+// Re-attach to an expander that did not answer at boot or dropped off later.
+// begin() re-programs every register and closes the device on failure, so this
+// is safe to retry; the shared bus itself is never reset from here.
+bool ensureExpander(uint32_t now) {
+    if (s_ready) return true;
+    if (!s_bus || !s_address) return false;
+    if (s_recover_at && static_cast<int32_t>(now - s_recover_at) < 0) return false;
+    s_recover_at = now + kRecoveryRetryMs;
+    if (s_expander.begin(s_bus, s_address) != ESP_OK) {
+        ESP_LOGW(kTag, "key expander still unavailable; retrying in %u ms",
+                 static_cast<unsigned>(kRecoveryRetryMs));
+        return false;
+    }
+    s_ready = true;
+    s_read_failures = 0;
+    ESP_LOGI(kTag, "key expander recovered at 0x%02X", static_cast<unsigned>(s_address));
+    return true;
+}
+
+// Returns false when no valid sample is available. Callers must not advance any
+// press/long-press timer on false; they must also not reuse an older mask, which
+// is what made a single bad transaction look like a fresh "still pressed" sample
+// for the next 8 ms of callers.
 bool refresh(uint8_t& mask) {
     const uint32_t now = millis();
-    if (s_have_sample && now - s_sampledAt < kScanIntervalMs) {
-        mask = s_pressed;
-        return true;
+    if (s_sample.at && now - s_sample.at < kScanIntervalMs) {
+        mask = s_sample.mask;
+        return s_sample.valid;
     }
-    s_sampledAt = now;
-    s_have_sample = true;
-    if (!s_ready) {
-        s_pressed = 0;
+    s_sample.at = now;
+
+    if (!ensureExpander(now)) {
         mask = 0;
-        return true;
+        return false;
     }
+
     uint8_t rows = 0xFF;
     uint8_t cols = 0xFF;
     const esp_err_t result = s_expander.read(rows, cols);
     if (result != ESP_OK) {
-        if (s_read_failures < 3) {
+        if (s_read_failures < kFailureLogLimit) {
             ESP_LOGW(kTag, "TCA8418 read failed: %s", esp_err_to_name(result));
         }
         ++s_read_failures;
-        mask = s_pressed;
+        s_sample.valid = false;
+        mask = 0;
         return false;
     }
     if (s_read_failures) {
@@ -116,8 +168,15 @@ bool refresh(uint8_t& mask) {
         s_read_failures = 0;
     }
     // A pressed key pulls its row/column to ground, so the status bit is 0.
-    s_pressed = static_cast<uint8_t>((~rows & 0x1F) | ((~cols & 0x07) << 5));
-    mask = s_pressed;
+    s_sample.mask = static_cast<uint8_t>((~rows & 0x1F) | ((~cols & 0x07) << 5));
+    const bool resync = !s_sample.valid;
+    s_sample.valid = true;
+    if (resync) {
+        // First good sample after a gap (boot, failed read, recovery): adopt it
+        // as the baseline instead of manufacturing edges against stale state.
+        resyncBaseline(s_sample.mask, now);
+    }
+    mask = s_sample.mask;
     return true;
 }
 
@@ -207,19 +266,24 @@ namespace Input {
 
 void begin() {
     s_activityMs = millis();
-    const uint8_t address = Board::active().key_expander;
-    if (!address) {
+    s_address = Board::active().key_expander;
+    if (!s_address) {
         ESP_LOGE(kTag, "%s has no key expander in its profile", Board::active().name);
         return;
     }
-    i2c_master_bus_handle_t bus = Board::sharedI2c();
-    if (!bus) {
+    s_bus = Board::sharedI2c();
+    if (!s_bus) {
         ESP_LOGE(kTag, "shared I2C bus missing; call Board::beginSharedI2c() first");
         return;
     }
-    s_ready = s_expander.begin(bus, address) == ESP_OK;
+    s_ready = s_expander.begin(s_bus, s_address) == ESP_OK;
     if (!s_ready) {
-        ESP_LOGW(kTag, "keys unavailable; the UI will ignore input until reset");
+        // The eight keys are the only local control path on this board: staying
+        // deaf until a power cycle is not an acceptable failure mode, so hand the
+        // retry to the scan path instead of giving up here.
+        s_recover_at = millis() + kRecoveryRetryMs;
+        ESP_LOGW(kTag, "keys unavailable at boot; retrying every %u ms",
+                 static_cast<unsigned>(kRecoveryRetryMs));
         return;
     }
     ESP_LOGI(kTag, "keys: UP/DOWN=nav MINUS/ADD=volume OK=select LEFT/RIGHT=prev/next HOME=back");
