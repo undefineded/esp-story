@@ -7,9 +7,10 @@
 // defaults - so the charge profile has to be written on every boot.
 //
 // Register map: Injoinic "IP5306 寄存器文档" V1.21.
-//   0x20 Charger_CTL0  bits1:0 charge-full stop threshold
+//   0x20 Charger_CTL0  bits1:0 charge-full stop threshold (manual: use 01 or 00)
 //   0x21 Charger_CTL1  bits7:6 termination current, bits4:2 VOUT charge loop
 //   0x22 Charger_CTL2  bits3:2 cell voltage, bits1:0 CV boost
+//   0x24 CHG_DIG_CTL0  bits4:0 VIN-side charge current (read only here)
 //   0x70 / 0x71 / 0x72 status: charging / full / light load
 //   0x77 key event flags (write 1 to clear)
 #include <cstdint>
@@ -45,7 +46,9 @@ public:
     bool ready() const { return device_ != nullptr; }
 
     // Charge ceiling used by the current build. The cell is a 4.4 V semi-solid
-    // type, but the ceiling is deliberately held at 4.35 V for cycle life.
+    // type, but the ceiling is deliberately held at 4.35 V (+14 mV CV boost,
+    // so 4.364 V) for cycle life, and the full-stop threshold follows the
+    // manual's 01 recommendation (4.32 V) rather than the 10 reset value.
     // Reserved bits are preserved with read-modify-write.
     esp_err_t configure4350();
     // Same profile at the cell's nominal 4.4 V, kept for comparison builds.

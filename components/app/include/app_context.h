@@ -26,7 +26,10 @@ struct Context {
     float ambient_lux = 0;
     // IP5306 charger state (new board only). Kept separate from the INA226
     // reading: the charger knows "full", the shunt knows the actual current.
+    // `configured` says the charge profile was written and read back; present
+    // only means the part answered, which is not the same thing.
     bool charger_present = false;
+    bool charger_configured = false;
     bool charger_charging = false;
     bool charger_full = false;
 };

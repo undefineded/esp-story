@@ -615,6 +615,7 @@ void addSystemStats(cJSON* data) {
     cJSON_AddNumberToObject(ambient, "lux", static_cast<double>(s_light.lux()));
     cJSON* charger = cJSON_AddObjectToObject(data, "charger");
     cJSON_AddBoolToObject(charger, "present", s_context.charger_present);
+    cJSON_AddBoolToObject(charger, "configured", s_context.charger_configured);
     cJSON_AddBoolToObject(charger, "charging", s_context.charger_charging);
     cJSON_AddBoolToObject(charger, "full", s_context.charger_full);
 
@@ -1526,10 +1527,16 @@ void run() {
     // rewritten on every boot. Absent on the legacy board, where it is not fitted.
     if (bus_ready) {
         if (s_charger.begin(Board::sharedI2c()) == ESP_OK) {
-            if (s_charger.configure4350() == ESP_OK) {
-                ESP_LOGI(kTag, "IP5306 charger configured: 4.35 V ceiling");
+            // The three registers are written one by one, so a failure can leave
+            // the part part-configured. An unset 0x22 is the bad case: the cell
+            // then charges to the 4.2 V reset value and never fills, while the
+            // status registers keep reporting a healthy charge. Record what
+            // actually happened instead of claiming it kept its defaults.
+            s_context.charger_configured = s_charger.configure4350() == ESP_OK;
+            if (s_context.charger_configured) {
+                ESP_LOGI(kTag, "IP5306 charger configured: 4.35 V cell, 4.32 V full stop");
             } else {
-                ESP_LOGW(kTag, "IP5306 charge profile failed; charger keeps its defaults");
+                ESP_LOGE(kTag, "IP5306 charge profile incomplete; the cell may stop at the 4.2 V default");
             }
             if (s_charger.readStatus(s_charger_status) == ESP_OK) {
                 s_context.charger_present = true;

@@ -17,30 +17,45 @@ constexpr uint8_t kRegStatus0 = 0x70;
 constexpr uint8_t kRegStatus1 = 0x71;
 constexpr uint8_t kRegStatus2 = 0x72;
 constexpr uint8_t kRegKeyFlags = 0x77;
+constexpr uint8_t kRegChgCurrent = 0x24;
 
-// 0x21 bits7:6 termination current (00 = 200 mA, 01 = 400 mA reset),
-// bits4:2 VOUT charge loop (111 = 4.8 V). A running device loads the 5V rail,
-// so the highest loop keeps the system alive before the battery.
+// 0x21 bits7:6 termination current (00 = 200 mA, 01 = 400 mA at reset) and
+// bits4:2 the VOUT charge loop. The manual asks for the highest loop (4.8 V)
+// when a device draws current from VOUT while charging, so the system runs from
+// the input instead of the cell. Termination stays at 200 mA on purpose: this
+// build trades a little cycle life for a fuller charge, and that is a product
+// decision rather than the register default.
 constexpr uint8_t kCtl1Value = (0 << 6) | (7 << 2);  // 0x1C
 constexpr uint8_t kCtl1Mask = 0xC0 | 0x1C;
+
+// 0x24 bits4:0 set the VIN-side charge current:
+//   I = 0.05 + b0*0.1 + b1*0.2 + b2*0.4 + b3*0.8 + b4*1.6 A
+// This driver only reads and reports it. The part ships at its 2.1 A rating and
+// whether that suits the cell has to be settled from its datasheet before
+// anything is written.
+constexpr uint8_t kChgCurrentMask = 0x1F;
 
 struct CellProfile {
     float cutoff_v;
     float stop_v;
     uint8_t voltage_code;  // 0x22 bits3:2: 00 4.2, 01 4.3, 10 4.35, 11 4.4
     uint8_t boost_code;    // 0x22 bits1:0: 11 +42 mV, 10 +28, 01 +14, 00 off
-    uint8_t stop_code;     // 0x20 bits1:0: 11 .. 00, around 20 mV below target
+    uint8_t stop_code;     // 0x20 bits1:0 full-stop threshold
 };
 
-// The datasheet recommends +14 mV CV boost for 4.30/4.35/4.4 V cells and
-// +28 mV for 4.2 V. The full-stop code 10 keeps ~20 mV of headroom below the
-// nominal cutoff (4.185/4.29/4.335/4.38 V, 15-20 mV), a compromise between the
-// recommended conservative 01/00 codes and full capacity.
+// The manual recommends +14 mV CV boost for 4.30/4.35/4.4 V cells and +28 mV
+// for 4.2 V, so the boost column follows it.
+//
+// The full-stop code does not follow the reset value. 0x20 resets to 10, which
+// sits only 15-20 mV below the CV target and is explicitly not what the manual
+// recommends: it asks for 01 or 00 so the cell can rest between top-ups instead
+// of being held at the ceiling. 01 keeps roughly 45 mV of headroom
+// (4.17/4.275/4.32/4.365 V) and still uses most of the capacity.
 constexpr CellProfile kCells[] = {
-    {4.20f, 4.185f, 0b00, 0b10, 0b10},
-    {4.30f, 4.290f, 0b01, 0b01, 0b10},
-    {4.35f, 4.335f, 0b10, 0b01, 0b10},
-    {4.40f, 4.380f, 0b11, 0b01, 0b10},
+    {4.20f, 4.170f, 0b00, 0b10, 0b01},
+    {4.30f, 4.275f, 0b01, 0b01, 0b01},
+    {4.35f, 4.320f, 0b10, 0b01, 0b01},
+    {4.40f, 4.365f, 0b11, 0b01, 0b01},
 };
 
 const CellProfile* profileFor(float cutoff_v) {
@@ -48,6 +63,18 @@ const CellProfile* profileFor(float cutoff_v) {
         if (std::fabs(cell.cutoff_v - cutoff_v) < 0.005f) return &cell;
     }
     return nullptr;
+}
+
+// 0x24 bits4:0 -> VIN-side charge current in amps.
+float chargeCurrentLimit(uint8_t reg) {
+    const unsigned bits = reg & kChgCurrentMask;
+    float amps = 0.05f;
+    if (bits & 0x01) amps += 0.1f;
+    if (bits & 0x02) amps += 0.2f;
+    if (bits & 0x04) amps += 0.4f;
+    if (bits & 0x08) amps += 0.8f;
+    if (bits & 0x10) amps += 1.6f;
+    return amps;
 }
 
 }  // namespace
@@ -108,6 +135,13 @@ esp_err_t Ip5306::begin(i2c_master_bus_handle_t bus, uint8_t address) {
     if (readSettings(settings) == ESP_OK) {
         ESP_LOGI(kTag, "0x%02X ready, defaults ctl0=0x%02X ctl1=0x%02X ctl2=0x%02X",
                  static_cast<unsigned>(address), settings.ctl0, settings.ctl1, settings.ctl2);
+    }
+    // Report the VIN-side charge current before configure() touches anything:
+    // this is the number to hold against the cell's rated charge current.
+    uint8_t chg = 0;
+    if (readRegister(kRegChgCurrent, chg) == ESP_OK) {
+        ESP_LOGI(kTag, "VIN charge current limit %.2f A (0x24=0x%02X)",
+                 static_cast<double>(chargeCurrentLimit(chg)), chg);
     }
     return ESP_OK;
 }
