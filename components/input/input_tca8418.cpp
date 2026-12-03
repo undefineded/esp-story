@@ -53,9 +53,10 @@ enum KeyIndex : uint8_t {
 };
 
 struct KeyState {
-    bool stable = false;
+    bool raw = false;       // last raw sample, before debounce
+    bool stable = false;    // state after debounce
+    uint32_t rawSince = 0;  // when `raw` last changed
     bool longSent = false;
-    uint32_t edgeMs = 0;
     uint32_t downMs = 0;
     uint32_t repeatMs = 0;
     bool pendingClick = false;  // OK only
@@ -105,8 +106,9 @@ void resyncBaseline(uint8_t mask, uint32_t now) {
     for (uint8_t i = 0; i < kKeyCount; ++i) {
         KeyState& key = s_keys[i];
         const bool pressed = bitSet(mask, static_cast<KeyIndex>(i));
+        key.raw = pressed;
         key.stable = pressed;
-        key.edgeMs = now;
+        key.rawSince = now;
         key.longSent = pressed;
         key.pendingClick = false;
         key.downMs = now;
@@ -181,24 +183,29 @@ bool refresh(uint8_t& mask) {
 }
 
 // Debounced edge detection. bit0 = accepted press, bit1 = accepted release.
+//
+// The transition is accepted only after the raw state has been held for
+// kDebounceMs. Comparing against the last accepted edge (the old behaviour)
+// accepted a single glitch on a key that had been idle for seconds, because the
+// elapsed time since that edge was already far past the window.
 uint8_t updateKey(KeyIndex index, bool current, uint32_t now) {
     KeyState& key = s_keys[index];
-    uint8_t edges = 0;
-    if (current != key.stable && now - key.edgeMs > kDebounceMs) {
-        key.edgeMs = now;
-        key.stable = current;
-        touch(now);
-        if (current) {
-            key.downMs = now;
-            key.repeatMs = now;
-            key.longSent = false;
-            edges |= 1;
-        } else {
-            key.upMs = now;
-            edges |= 2;
-        }
+    if (current != key.raw) {
+        key.raw = current;
+        key.rawSince = now;
     }
-    return edges;
+    if (key.stable == key.raw || now - key.rawSince < kDebounceMs) return 0;
+
+    key.stable = key.raw;
+    touch(now);
+    if (key.stable) {
+        key.downMs = now;
+        key.repeatMs = now;
+        key.longSent = false;
+        return 1;
+    }
+    key.upMs = now;
+    return 2;
 }
 
 int8_t navEvent(KeyIndex index) {
