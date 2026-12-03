@@ -15,6 +15,31 @@
 
 // Product entry point. Peripheral diagnostics take precedence when enabled:
 // those sdkconfig fragments are hardware acceptance builds, not products.
+namespace {
+
+// A freshly flashed OTA image boots in PENDING_VERIFY. Confirm it only once the
+// product has said it is usable: confirming earlier turned every later failure
+// (display, keys, power rail) into an unrecoverable one, because the bootloader
+// had already been told the image was good.
+void confirmRunningImage()
+{
+#if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t image_state = ESP_OTA_IMG_UNDEFINED;
+    if (!running || esp_ota_get_state_partition(running, &image_state) != ESP_OK ||
+        image_state != ESP_OTA_IMG_PENDING_VERIFY) {
+        return;
+    }
+    if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+        ESP_LOGI("storybox", "OTA image confirmed; rollback cancelled");
+    } else {
+        ESP_LOGE("storybox", "OTA image confirmation failed; next reset rolls back");
+    }
+#endif
+}
+
+}  // namespace
+
 extern "C" void app_main()
 {
     constexpr const char *tag = "storybox";
@@ -48,30 +73,19 @@ extern "C" void app_main()
              static_cast<unsigned>(esp_psram_get_size()),
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
-#if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
-    // A freshly flashed OTA image boots in PENDING_VERIFY. Confirm it once the
-    // entry checks above passed; an earlier panic (flash/PSRAM/USB) leaves the
-    // image unconfirmed so the bootloader rolls back on the next reset.
-    const esp_partition_t* running = esp_ota_get_running_partition();
-    esp_ota_img_states_t image_state = ESP_OTA_IMG_UNDEFINED;
-    if (running && esp_ota_get_state_partition(running, &image_state) == ESP_OK &&
-        image_state == ESP_OTA_IMG_PENDING_VERIFY) {
-        if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
-            ESP_LOGI(tag, "OTA image confirmed; rollback cancelled");
-        } else {
-            ESP_LOGE(tag, "OTA image confirmation failed; next reset rolls back");
-        }
-    }
-#endif
 #if CONFIG_STORYBOX_PERIPHERAL_DIAGNOSTICS
+    // Acceptance build: it is flashed by hand and never delivered over OTA, so it
+    // does not participate in rollback and leaves the image state untouched.
     ESP_LOGW(tag, "Peripheral diagnostics build; product UI is not started");
     if (xTaskCreate([](void*) { runDiagnostics(); vTaskDelete(nullptr); },
                     "diagnostics", 12288, nullptr, 2, nullptr) != pdPASS) {
         ESP_LOGE(tag, "Cannot start diagnostics: insufficient memory");
     }
 #elif CONFIG_STORYBOX_APP_UI
-    if (!App::start()) {
-        ESP_LOGE(tag, "Cannot start the product UI");
+    if (App::start()) {
+        confirmRunningImage();
+    } else {
+        ESP_LOGE(tag, "Product UI did not reach its boot checkpoint; image left unconfirmed");
     }
 #else
     ESP_LOGW(tag, "No UI selected (CONFIG_STORYBOX_APP_UI is off)");

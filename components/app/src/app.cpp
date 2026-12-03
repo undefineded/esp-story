@@ -24,6 +24,7 @@
 #include "esp_timer.h"
 #include "fonts.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
 #include "freertos/task.h"
 #include "hall.h"
 #include "input.h"
@@ -135,6 +136,15 @@ uint32_t s_catalog_refresh_at = 0;
 // Written once during App::start(), read by the USB worker; an atomic keeps the
 // handoff well defined even when a host sends a command during boot.
 std::atomic<NativeNfc::Service*> s_nfc{nullptr};
+
+// Boot checkpoint. run() sets DONE once it has walked the critical init path,
+// and OK separately so app_main can tell a usable boot from one that came up
+// without its only local input path. Both bits outlive the caller: app_main
+// only waits, it never deletes the group.
+constexpr EventBits_t kBootDone = BIT0;
+constexpr EventBits_t kBootOk = BIT1;
+constexpr uint32_t kBootWaitMs = 10000;
+EventGroupHandle_t s_boot_events = nullptr;
 
 uint32_t randomU32() { return esp_random(); }
 
@@ -1601,6 +1611,19 @@ void run() {
     restoreLastSession();
     logHeap("after session restore");
 
+    // Boot checkpoint: display, fonts, keys, FRAM, SD and the media index have all
+    // been attempted by now. A board whose only local input path is the I2C key
+    // expander has failed if that bus never came up - the UI would be alive but
+    // deaf, and the user could not even enter settings to recover. Report that to
+    // app_main so a freshly flashed OTA image stays PENDING_VERIFY and rolls back.
+    const bool input_path_ok = bus_ready || Board::active().pins->encoder_a >= 0;
+    if (input_path_ok) {
+        xEventGroupSetBits(s_boot_events, kBootOk);
+    } else {
+        ESP_LOGE(kTag, "no input path (shared I2C down, no encoder); boot not confirmed");
+    }
+    xEventGroupSetBits(s_boot_events, kBootDone);
+
     uint32_t last_volume_save = nowMs();
     uint32_t last_progress_save = last_volume_save;
     int last_saved_volume = s_context.volume;
@@ -2235,6 +2258,12 @@ void goHome() {
 void openSettings() { pushPage(createSettingsPage()); }
 
 bool start() {
+    s_boot_events = xEventGroupCreate();
+    if (!s_boot_events) {
+        ESP_LOGE(kTag, "cannot create the boot event group");
+        return false;
+    }
+
     // The UI task keeps an internal stack: BLE init writes NVS from this task, and
     // a PSRAM stack is unreachable while the flash cache is off (IDF asserts in
     // spi_flash_disable_interrupts_caches_and_other_cpu). The audio, USB and video
@@ -2247,6 +2276,20 @@ bool start() {
         "app", 16384, nullptr, 3, nullptr, 0);
     if (created != pdPASS) {
         ESP_LOGE(kTag, "cannot create app task");
+        return false;
+    }
+
+    // Wait for the boot checkpoint instead of returning as soon as the task
+    // exists. Callers use the result to decide whether the running image has
+    // proven itself; a task that dies or stalls during init must not look fine.
+    const EventBits_t bits = xEventGroupWaitBits(s_boot_events, kBootDone | kBootOk,
+                                                 pdFALSE, pdTRUE, pdMS_TO_TICKS(kBootWaitMs));
+    if (!(bits & kBootDone)) {
+        ESP_LOGE(kTag, "boot did not reach the checkpoint in %u ms", static_cast<unsigned>(kBootWaitMs));
+        return false;
+    }
+    if (!(bits & kBootOk)) {
+        ESP_LOGE(kTag, "boot reached the checkpoint without its input path");
         return false;
     }
     return true;
