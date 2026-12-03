@@ -74,9 +74,12 @@ esp_err_t powerAcquire() {
     vTaskDelay(pdMS_TO_TICKS(kRailSettleMs));
     s_power_enabled = true;
     ESP_LOGI(kTag, "%s: peripheral 3V3 on (GPIO%d)", active().name, pin);
-    // SD_MODE sits on GPIO15, a strapping pin with an internal pull-up at reset,
-    // so the amplifier can be half-enabled before the app starts. Drive it low as
-    // soon as the rail is stable; playback raises it explicitly.
+    // SD_MODE sits on GPIO15. This is not a strapping pin (ESP32-S3 straps are
+    // GPIO0/3/45/46), but every GPIO comes up as an input with the internal
+    // pull-up enabled after reset, so the amplifier can be half-enabled before
+    // the app starts. The board's 10 k pulldown is the real default-off
+    // guarantee; drive the pin low as soon as the rail is stable, and let
+    // playback raise it explicitly.
     if (active().pins->amp_sd_mode >= 0) setAmplifierEnabled(false);
     return ESP_OK;
 }
