@@ -232,6 +232,14 @@ int encoderSteps() {
 /* 编码器板没有独立音量键: 音量由旋钮步数承担, 列表和音量共用 encoderSteps() */
 int volumeSteps() { return 0; }
 
+/* 编码器板没有独立方向键/主页键: 统一的八键 API 固定返回 0,
+   页面走下面的旧板兼容事件 (Next/Prev/Set + 旋钮步数)。 */
+int8_t upEvent() { return 0; }
+int8_t downEvent() { return 0; }
+int8_t leftEvent() { return 0; }
+int8_t rightEvent() { return 0; }
+int8_t homeEvent() { return 0; }
+
 /* 熄屏时主循环不再进入任何界面分支, 也就没人读按键了。这里把四个输入源
    都扫描一遍, 只为刷新 s_activityMs (电源管理靠它判断"有人操作"并点亮屏幕),
    产生的事件直接丢弃; 丢弃掉落格旋转步数, 避免唤醒瞬间音量跳变。 */

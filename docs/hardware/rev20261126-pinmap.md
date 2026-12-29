@@ -66,20 +66,34 @@ INA226 极性：`VIN+` = `BAT+`，`VIN-` = `VBUS` = 电池接口侧 `$2N90`。�
 
 ## 4. TCA8418 按键映射
 
+> 实物校准（2026-12-29，两轮实测）：原理图网络名与打样板实际接线不同——实物为
+> ROW1=左、ROW3=右；COL0=音量+、COL1=音量−、COL2=HOME。上表与
+> `components/input/input_tca8418.cpp` 的 `KeyIndex` 均按实物映射（童锁 OK+右键组合跟随实物右键）。
+
+
 8 个按键一端接 GND，另一端直接接 ROW/COL，属于独立按键而非矩阵短接；`INT#` 悬空，因此固件把 18 个引脚都配置成带内部上拉的 GPIO 输入，轮询 `GPIO_DAT_STAT1..3`，按下读回 0。
 
-| 引脚 | 网名 | 固件语义 |
-| --- | --- | --- |
-| ROW0 | `DOWN` | 列表下移（`encoderSteps` +1） |
-| ROW1 | `RIGHT` | `nextEvent()` |
-| ROW2 | `OK` | `okEvent()`（单击/双击/长按） |
-| ROW3 | `LEFT` | `prevEvent()` |
-| ROW4 | `UP` | 列表上移（`encoderSteps` −1） |
-| COL0 | `MINUS` | 音量 −（`volumeSteps`） |
-| COL1 | `HOME` | `encEvent()`（短按返回/主页，长按停止） |
-| COL2 | `ADD` | 音量 +（`volumeSteps`） |
+物理布局：
 
-未用的 ROW5–7、COL3–9 均有 10 k 外部上拉。RESET# 由 R34 10 k + C10 100 nF 做上电复位，无需 GPIO 控制。
+```
+[音量-] [HOME] [音量+]
+         [ 上 ]
+   [ 左 ] [ OK ] [ 右 ]
+         [ 下 ]
+```
+
+| 引脚 | 网名 | 固件接口 | 页面行为 |
+| --- | --- | --- | --- |
+| ROW0 | `DOWN` | `downEvent()` | 列表/菜单下移一项；设置/家长页选择下一行 |
+| ROW1 | `LEFT`（实物） | `leftEvent()` | 列表/菜单上一项；设置/家长页调小；播放页上一首 |
+| ROW2 | `OK` | `okEvent()` | 单击确认/播放暂停，长按收藏或返回，双击兼容旧板 |
+| ROW3 | `RIGHT`（实物） | `rightEvent()` | 列表/菜单下一项；设置/家长页调大；播放页下一首 |
+| ROW4 | `UP` | `upEvent()` | 列表/菜单上移一项；设置/家长页选择上一行 |
+| COL0 | `ADD`（实物音量+） | `volumeSteps()` +1 | 全局音量加（任意页面生效） |
+| COL1 | `MINUS`（实物音量−） | `volumeSteps()` −1 | 全局音量减（任意页面生效） |
+| COL2 | `HOME`（实物） | `homeEvent()` | 短按回主页；PIN 输入页短按删除、长按取消 |
+
+方向键支持按住连发（400 ms 后每 80 ms 一步）；`HOME` 长按用于 PIN 输入页取消。童锁本地解锁组合为 `OK + 右` 按住 5 秒。未用的 ROW5–7、COL3–9 均有 10 k 外部上拉。RESET# 由 R34 10 k + C10 100 nF 做上电复位，无需 GPIO 控制。
 
 ## 5. 电源域
 

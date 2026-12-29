@@ -52,4 +52,19 @@ g++ -std=c++17 -pthread -Wall -Wextra -Werror -pedantic \
     -Icomponents/video/include -Icomponents/storage/include \
     test/video_performance_test.cpp components/video/video_library.cpp -o "$test_dir/video_performance"
 "$test_dir/video_performance"
+g++ -std=c++17 -Wall -Wextra -Werror -pedantic \
+    -Icomponents/board/include test/eeprom_layout_test.cpp -o "$test_dir/eeprom_layout"
+"$test_dir/eeprom_layout"
+g++ -std=c++17 -Wall -Wextra -Werror -pedantic \
+    -Icomponents/ai/include test/ai_config_test.cpp components/ai/src/ai_config.cpp -o "$test_dir/ai_config"
+"$test_dir/ai_config"
+g++ -std=c++17 -Wall -Wextra -Werror -pedantic \
+    -Icomponents/ai/include test/sse_parser_test.cpp components/ai/src/sse_parser.cpp -o "$test_dir/sse_parser"
+"$test_dir/sse_parser"
+g++ -std=c++17 -Wall -Wextra -Werror -pedantic \
+    -Icomponents/ai/include test/sentence_split_test.cpp components/ai/src/sentence_split.cpp -o "$test_dir/sentence_split"
+"$test_dir/sentence_split"
+g++ -std=c++17 -Wall -Wextra -Werror -pedantic \
+    -Icomponents/ai/include test/local_intent_test.cpp components/ai/src/local_intent.cpp components/ai/src/sentence_split.cpp -o "$test_dir/local_intent"
+"$test_dir/local_intent"
 echo "Host tests passed; executables: $test_dir"

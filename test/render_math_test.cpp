@@ -12,12 +12,27 @@ int main() {
   assert(span.right < span.left); // unchanged screen sends no pixels
   span = RenderMath::changedSpan(frame.data(), nullptr, width, rows, true);
   assert(span.left == 0 && span.right == width - 1); // first frame / rotation
-  frame[7 * width + 319] = 0xffff;
-  span = RenderMath::changedSpan(frame.data(), previous.data(), width, rows, false);
-  assert(span.left == 319 && span.right == 319);
+  // Disjoint changes produce separate spans instead of one full-width band.
+  RenderMath::Span spans[8];
   frame[0] = 1;
+  frame[7 * width + 319] = 0xffff;
+  int span_count = RenderMath::changedSpans(frame.data(), previous.data(), width, rows, false,
+                                            spans, 8);
+  assert(span_count == 2);
+  assert(spans[0].left == 0 && spans[0].right == 0);
+  assert(spans[1].left == 319 && spans[1].right == 319);
+  // A 1-2 px hole is bridged; a large gap stays split.
+  frame[10] = 2;
+  frame[13] = 3;
+  span_count = RenderMath::changedSpans(frame.data(), previous.data(), width, rows, false,
+                                        spans, 8);
+  assert(span_count == 2 && spans[0].left == 0 && spans[0].right == 13);
+  frame[0] = 0;
+  frame[7 * width + 319] = 0;
+  frame[10] = 0;
+  frame[13] = 0;
   span = RenderMath::changedSpan(frame.data(), previous.data(), width, rows, false);
-  assert(span.left == 0 && span.right == 319);
+  assert(span.right < span.left);
 
   // Reconstruct a simulated display using only emitted rectangles, including
   // changes back to black and updates scattered across multiple rows.
@@ -25,12 +40,16 @@ int main() {
   for (int pass = 0; pass < 1000; ++pass) {
     random = random * 1664525u + 1013904223u;
     frame[random % frame.size()] = static_cast<uint16_t>(random >> 16);
-    span = RenderMath::changedSpan(frame.data(), previous.data(), width, rows, false);
-    if (span.right >= span.left) {
+    RenderMath::Span multi[8];
+    const int count = RenderMath::changedSpans(frame.data(), previous.data(), width, rows, false,
+                                              multi, 8);
+    for (int k = 0; k < count; ++k) {
+      assert(multi[k].right >= multi[k].left);
+      if (k) assert(multi[k].left > multi[k - 1].right + 2);
       for (int y = 0; y < rows; ++y)
-        std::copy(frame.begin() + y * width + span.left,
-                  frame.begin() + y * width + span.right + 1,
-                  previous.begin() + y * width + span.left);
+        std::copy(frame.begin() + y * width + multi[k].left,
+                  frame.begin() + y * width + multi[k].right + 1,
+                  previous.begin() + y * width + multi[k].left);
     }
     assert(frame == previous);
   }

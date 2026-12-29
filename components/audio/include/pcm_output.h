@@ -28,7 +28,9 @@ public:
                     std::size_t& bytes_written, uint32_t timeout_ms);
     esp_err_t stop();
 private:
-    i2s_chan_handle_t channel_ = nullptr;
+    // True while this object holds TX through Audio::Engine (the engine itself
+    // owns the I2S channel handle).
+    bool channel_owned_ = false;
     uint32_t capacity_ = 0;
     uint32_t rate_ = 0;
     bool enabled_ = false;

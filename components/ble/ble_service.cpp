@@ -572,6 +572,27 @@ void handleDelete(cJSON* request, int32_t id) {
     sendOk(id);
 }
 
+// "ai": AI configuration route. The app owns EEPROM persistence, Wi-Fi and the
+// write-only API key rules; this layer only enforces the pairing token above.
+void handleAi(cJSON* request, int32_t id) {
+    if (!s_hooks.ai_request) {
+        sendError(id, "NOT_SUPPORTED");
+        return;
+    }
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "v", 1);
+    if (id) cJSON_AddNumberToObject(root, "id", id);
+    cJSON* data = cJSON_AddObjectToObject(root, "data");
+    const char* error = s_hooks.ai_request(s_hooks.context, request, data);
+    if (error && error[0]) {
+        cJSON_Delete(root);
+        sendError(id, error);
+        return;
+    }
+    cJSON_AddBoolToObject(root, "ok", true);
+    sendDoc(root);
+}
+
 void processLine(const char* line) {
     cJSON* request = cJSON_Parse(line);
     if (!request) {
@@ -671,6 +692,11 @@ void processLine(const char* line) {
     }
     if (std::strcmp(cmd, "unbind") == 0) {
         handleUnbind(id);
+        cJSON_Delete(request);
+        return;
+    }
+    if (std::strcmp(cmd, "ai") == 0) {
+        handleAi(request, id);
         cJSON_Delete(request);
         return;
     }

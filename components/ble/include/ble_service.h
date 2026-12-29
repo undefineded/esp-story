@@ -70,6 +70,10 @@ struct Hooks {
     // "del": removes the music track at `index` from the card and rescans the
     // catalog. Returns nullptr on success or a protocol error code.
     const char* (*delete_music)(void* context, int32_t index) = nullptr;
+    // "ai": AI configuration route (status/key/clear/test/wake_word/wifi/flags).
+    // Fills `data`; returns nullptr on success or a protocol error code. Keys
+    // are write-only: no callback or response ever returns the plaintext key.
+    const char* (*ai_request)(void* context, const cJSON* request, cJSON* data) = nullptr;
     // Version of the catalog the phone would download (tracks, stories,
     // categories and the allowlist flags they carry). The phone caches the last
     // full sync and only re-downloads when this changes, so a big SD card no

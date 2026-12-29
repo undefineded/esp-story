@@ -11,5 +11,8 @@
 - [硬件验收清单](idf-hardware-acceptance.md)、[验收记录](idf-acceptance-log.md)
 - [V2.0 硬件评审清单](v2-hardware-checklist.md)：投板前必改项、待确认项与回板 bring-up 勾选项。
 - [USB 只读诊断](idf-usb-readonly.md)：仅适用于诊断配置，不是产品配置说明。
+- [语音唤醒对话升级规划](voice-assistant-plan.md)：不采用小智固件，设备直连 DeepSeek 官方 API（ASR/LLM/TTS），API Key 存板载 EEPROM（AT24C512C @0x50）；语音点播本地文件为主功能（P2 本地意图直通），童锁/超时只播本地固定音频，P4 用官方开放词「你好小安」`wn9_nihaoxiaoan_tts2` 唤醒（后续可换词）（规划稿 v7，尚未实施）；**编码入口见 [语音方案交接文档](voice-assistant-handoff.md)**。
+- [语音 API 实测笔记](voice-api-notes.md)：DeepSeek ASR/LLM/TTS 请求响应字段速查、TLS 链与固定根 CA（DigiCert Global Root G2）、耗时/成本、错误码映射与设备实现清单（P0，探针 `tools/voice_api_probe.py`）。
+- [语音唤醒对话实现说明](voice-assistant-implementation.md)：P1–P5 设备端实现（EEPROM/AiConfig、Audio::Engine、components/ai 与 voice、语音页/门控/点播、`ai` 路由、工具与验证清单）；[改动记录](changes/2026-12-29-voice-assistant.md)。
 
 历史资料：`idf-migration-plan.md`、`idf-migration-progress.md`、`idf-handoff.md`、`idf-player-stack-eval.md` 保存迁移时的计划、实验和现场记录，其中构建路径、版本及功能状态不代表当前实现。以根目录 README、代码和上述当前指南为准。`home-preview.*`、`font-comparison.*` 和截图为设计参考，可能与现行界面不同。

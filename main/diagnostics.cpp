@@ -30,6 +30,9 @@
 #include "diagnostics.h"
 #include "file_reader.h"
 #include "usb_transport.h"
+#if CONFIG_STORYBOX_VOICE_RECORD_DIAG
+#include "voice_record_probe.h"
+#endif
 
 void runDiagnostics()
 {
@@ -82,6 +85,13 @@ void runDiagnostics()
     Storage::SdVolume volume;
     const auto sd_result = volume.mount();
     ESP_LOGI(tag, "SD mount: %s", esp_err_to_name(sd_result));
+#if CONFIG_STORYBOX_VOICE_RECORD_DIAG
+    if (volume.mounted()) {
+        runVoiceRecordProbe(5);
+    } else {
+        ESP_LOGW(tag, "voice record probe skipped: SD card not mounted");
+    }
+#endif
     int position = 0;
 #if CONFIG_STORYBOX_AUDIO_DIAGNOSTICS
     static Storage::AccessGate access;

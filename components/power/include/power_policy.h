@@ -17,6 +17,7 @@ struct Inputs {
     bool audio_playing = false;
     bool video_playing = false;
     bool host_active = false;     // USB transfer or BLE connection in progress
+    bool voice_active = false;    // voice session recording/thinking/speaking
     uint32_t idle_ms = 0;
 };
 
@@ -34,7 +35,9 @@ struct Decision {
 //   early), and only a build that cannot sleep falls back to blanking the panel.
 inline Decision evaluate(const Inputs& inputs, const Config& config) {
     Decision decision;
-    if (inputs.host_active || inputs.video_playing) return decision;
+    // A voice session needs the panel for the conversation state and must not
+    // deep sleep while HTTP/audio is in flight.
+    if (inputs.host_active || inputs.video_playing || inputs.voice_active) return decision;
     const uint64_t screen_ms = uint64_t{config.screen_off_min} * 60000u;
     const bool idle_blanking = !config.deep_sleep_supported;
     if ((inputs.audio_playing || idle_blanking) && screen_ms && inputs.idle_ms >= screen_ms) {

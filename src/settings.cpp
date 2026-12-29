@@ -3,9 +3,9 @@
 #include "fram.h"
 
 namespace {
-  /* 默认: 满亮度, 横屏 180°, 人声 EQ, 蓝牙广播开, WiFi/AP 关,
+  /* 默认: 最低亮度, 横屏 180°, 人声 EQ, 蓝牙广播开, WiFi/AP 关,
            播放中 5 分钟熄屏, 无播放 1 分钟休眠 */
-  SettingsData s_data = { 100, 3, EqPreset::Vocal, 0, 1, 0, 0, 5, 1 };
+  SettingsData s_data = { BRIGHT_MIN, 3, EqPreset::Vocal, 0, 1, 0, 0, 5, 1 };
 
   const uint16_t FRAM_ADDR = 0x0000;
   const uint8_t  MAGIC[4]    = { 'M', 'P', 'L', '4' };  // v4: 14 字节布局 (新增熄屏/休眠超时)
@@ -65,7 +65,7 @@ void load() {
   }
 
   /* 合法性校验, 防止损坏数据导致无法操作 */
-  if (s_data.brightness < BRIGHT_MIN || s_data.brightness > BRIGHT_MAX) s_data.brightness = 100;
+  if (s_data.brightness < BRIGHT_MIN || s_data.brightness > BRIGHT_MAX) s_data.brightness = BRIGHT_MIN;
   if (s_data.rotation != 1 && s_data.rotation != 3) s_data.rotation = 3;
   if ((int)s_data.eq >= (int)EqPreset::COUNT) s_data.eq = EqPreset::Vocal;
   if (s_data.bleEnabled > 1) s_data.bleEnabled = 1;

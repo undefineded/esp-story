@@ -40,8 +40,10 @@ Page* createBindCodePage();
 Page* createResourcePage();
 Page* createParentalPage();
 Page* createPinEntryPage();
+Page* createVoicePage();
 
 // Navigation stack helpers.
+Page* currentPage();
 void pushPage(Page* page);
 void popPage();
 void goHome();

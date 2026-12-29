@@ -142,15 +142,17 @@ public:
     void handle(const Event& event) override {
         const auto total = list_.count();
         if (!total) {
-            if (event.key == Key::SetLong || event.key == Key::OkDouble) goHome();
+            if (event.key == Key::SetLong || event.key == Key::OkDouble ||
+                event.key == Key::Home || event.key == Key::HomeLong) goHome();
             return;
         }
-        if (event.delta) {
-            list_.step(event.delta);
+        const int step = navStep(event);
+        if (step) {
+            list_.step(step);
             return;
         }
         switch (event.key) {
-            case Key::Next: list_.step(1); break;
+            case Key::Next: list_.step(1); break;  // legacy board
             case Key::Prev: list_.step(-1); break;
             case Key::Ok:
             case Key::Set:
@@ -160,6 +162,8 @@ public:
             case Key::OkDouble:
                 ascend();
                 break;
+            case Key::Home:
+            case Key::HomeLong:
             case Key::SetLong:
                 goHome();
                 break;
@@ -365,9 +369,10 @@ public:
     }
 
     void handle(const Event& event) override {
-        const int volume = event.delta + event.volume;
-        if (volume) {
-            stepVolume(volume);
+        // Encoder board: rotation is volume. 8-key board: MINUS/ADD are handled
+        // globally in app.cpp and delta is always zero.
+        if (event.delta) {
+            stepVolume(event.delta);
             return;
         }
         switch (event.key) {
@@ -377,12 +382,16 @@ public:
                 pausePlayback(snapshot.state == Audio::PlaybackState::Playing);
                 break;
             }
-            case Key::Next:
+            case Key::Right:
+            case Key::Left:
+            case Key::Next:  // legacy board
             case Key::Prev: {
                 if (!catalog_ || catalog_->stories.empty()) break;
+                if ((event.key == Key::Right || event.key == Key::Left) && event.repeat) break;
                 const int count = static_cast<int>(catalog_->stories.size());
+                const int direction = (event.key == Key::Right || event.key == Key::Next) ? 1 : -1;
                 index_ = static_cast<std::size_t>(
-                    wrap(static_cast<int>(index_) + (event.key == Key::Next ? 1 : -1), count));
+                    wrap(static_cast<int>(index_) + direction, count));
                 shown_panel_ = -2;
                 start();
                 invalidate();
@@ -396,6 +405,8 @@ public:
                 setCurrentStory(-1);
                 popPage();
                 break;
+            case Key::Home:
+            case Key::HomeLong:
             case Key::SetLong:
                 goHome();
                 break;

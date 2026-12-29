@@ -1,11 +1,16 @@
 #pragma once
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 
+#include "cJSON.h"
+
+#include "ai_session.h"
 #include "media_library.h"
 #include "parental_binding.h"
 #include "parental_policy.h"
 #include "playback.h"
+#include "video_library.h"
 
 namespace App {
 
@@ -75,5 +80,52 @@ bool parentalSetPin(const char* pin);
 void openParentalSettings();
 
 Media::Catalog emptyCatalog();
+
+// ---- Video catalog access for the local voice intent / page replacement ----
+// Refreshes (if stale) and returns the video catalog snapshot used by the list
+// page; nullptr when the card is not mounted or the scan failed.
+Video::CatalogPtr refreshVideoCatalog();
+// Opens the video player page for a catalog index using the given snapshot.
+bool openVideoAt(std::size_t index, Video::CatalogPtr catalog);
+
+// ---- Voice assistant (CONFIG_STORYBOX_AI) ---------------------------------
+enum class VoiceGate : uint8_t { None = 0, ChildLock = 1, TimeLimit = 2, NoKey = 3 };
+
+// True when the build was compiled with CONFIG_STORYBOX_AI.
+bool voiceAvailable();
+// Policy gate evaluated on the UI task (child lock / quota / bedtime / key).
+VoiceGate voiceGate();
+bool voiceConfigured();
+bool voiceEnabledFlag();
+bool voiceSafetyFlag();
+const char* voiceKeySummary();  // "已配置（…a1b2）" or "未配置"; never the key
+const char* voiceWakeWordText();
+bool voiceSetEnabled(bool enabled);
+bool voiceSetSafety(bool enabled);
+
+// Entry from the home tile ("语音") or long-press OK: runs voiceGate(), plays
+// the local fixed prompt on a locked device without touching the screen, or
+// stops playback, opens the voice page and starts a conversation.
+void openVoiceEntry();
+// Voice page controls (OK / Home / long OK).
+void voiceToggleKey();
+void voiceLeavePage();
+// Snapshot for pages_voice (copy; safe).
+Ai::SessionSnapshot voiceSnapshot();
+// True while a conversational session is active (billable); prompts are not.
+bool voiceSessionActive();
+bool voicePromptActive();
+// Ambiguous local intent candidates shown on the voice page.
+int voiceCandidateCount();
+const char* voiceCandidateTitle(int index);
+int voiceCandidateSelected();
+void voiceCandidateMove(int delta);
+bool voiceCandidateConfirm();
+
+// App-loop integration hooks (called from app.cpp).
+void voiceAppInit();
+void voiceAppLoop(uint32_t now);
+// Host/BLE "ai" route; fills `data`, returns nullptr or an error code string.
+const char* voiceAppHandleRequest(const cJSON* request, cJSON* data);
 
 }

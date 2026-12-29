@@ -108,6 +108,38 @@ menu "StoryBox migration"
             Loads the configured MP3 paused. OK toggles playback; encoder changes
             volume. Confirm amplifier wiring before enabling. No GPIO38 enable
             is asserted until its board-specific polarity is verified.
+    config STORYBOX_VOICE_RECORD_DIAG
+        bool "Record a 5 s 16 kHz WAV to SD at boot (RX-only microphone check)"
+        depends on STORYBOX_PERIPHERAL_DIAGNOSTICS
+        default n
+        help
+            P1 microphone verification build: opens I2S_NUM_0 RX-only at 16 kHz
+            (ICS-43434 on DIN, 32-bit left slot, amplifier SD_MODE kept low),
+            records 5 s through Audio::Engine (shift to 16-bit + DC blocker) and
+            writes /sdcard/voice_probe_16k.wav for PC-side DeepSeek ASR. Does not
+            require Wi-Fi. Only enable on a board revision whose pin map has the
+            microphone wired (2026-11-26).
+    config STORYBOX_AI
+        bool "Enable voice assistant (DeepSeek direct, Wi-Fi, EEPROM API key)"
+        default n
+        help
+            Builds the voice stack: AiConfig in the AT24C512C EEPROM (SBAI
+            double-slot record), Wi-Fi station, DeepSeek ASR/LLM/TTS over HTTPS
+            with the pinned DigiCert Global Root G2, local intent playback,
+            voice page (home tile 5 / long-press OK), and the USB/BLE "ai"
+            configuration route. Requires the 2026-11-26 board for the EEPROM
+            and the I2S microphone. Off by default so the legacy board and the
+            existing product path are unaffected.
+    config STORYBOX_AI_WAKE_WORD
+        bool "Enable offline wake word (esp-sr WakeNet9, 你好小安)"
+        depends on STORYBOX_AI
+        default n
+        help
+            P4: links esp-sr AFE + WakeNet with the official open wake word
+            wn9_nihaoxiaoan_tts2. The model resources are expected in the
+            existing assets partition (not mounted by the default partition
+            table) or the esp-sr model partition; without the model files the
+            wake-word task logs an error and the key/button entry still works.
     config STORYBOX_AUDIO_TEST_PATH
         string "SD MP3 test path"
         depends on STORYBOX_AUDIO_DIAGNOSTICS

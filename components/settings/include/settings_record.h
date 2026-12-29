@@ -4,7 +4,7 @@
 #include <cstring>
 namespace Persistence {
 struct Settings {
-    uint8_t brightness=100, rotation=3, eq=0, reserved=0;
+    uint8_t brightness=10, rotation=3, eq=0, reserved=0;
     uint8_t ble=1, wifi=0, ap=0, screen_off_min=5, sleep_min=1;
     // Video framing on the 320x240 panel: 0 = fit width (letterbox, the frame is
     // used as decoded), 1 = fill height (zoom in and crop the sides).
@@ -22,7 +22,7 @@ inline bool validMinutes(uint8_t minutes) {
     return minutes==0 || minutes==1 || minutes==3 || minutes==5 || minutes==10 || minutes==30;
 }
 inline Settings sanitize(Settings value) {
-    if (value.brightness<10 || value.brightness>100) value.brightness=100;
+    if (value.brightness<10 || value.brightness>100) value.brightness=10;
     if (value.rotation!=1 && value.rotation!=3) value.rotation=3;
     if (value.eq>3) value.eq=0;
     if (value.ble>1) value.ble=1;

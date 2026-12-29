@@ -12,8 +12,18 @@
 #include "driver/ledc.h"
 #include "driver/gpio.h"
 #include "board.h"
+#include "sdkconfig.h"
 static uint32_t millis() { return esp_timer_get_time() / 1000; }
 static bool psramFound() { return esp_psram_get_size() != 0; }
+// New board: full-screen transitions (HOME / home theme switch) at 40 MHz take
+// ~31 ms, which is nearly two panel frames and shows up as a visible flash.
+// The rev20261126 FPC routing is short enough to run the ST7789 at 80 MHz;
+// fall back to TFT_SPI_HZ (40 MHz) if a panel cannot keep up.
+#if CONFIG_STORYBOX_BOARD_REV_20261126
+constexpr uint32_t kTftWriteHz = 80000000;
+#else
+constexpr uint32_t kTftWriteHz = TFT_SPI_HZ;
+#endif
 #endif
 
 /* ST7789 面板 + SPI 总线配置 (引脚见 config.h) */
@@ -35,7 +45,11 @@ public:
       auto cfg = _bus.config();
       cfg.spi_host    = SPI2_HOST;      // ESP32-S3 通用 SPI
       cfg.spi_mode    = 0;
+#ifdef ARDUINO
       cfg.freq_write  = TFT_SPI_HZ;
+#else
+      cfg.freq_write  = kTftWriteHz;
+#endif
       cfg.freq_read   = 16000000;
       cfg.spi_3wire   = true;           // 只写不读
       cfg.use_lock    = true;
@@ -141,7 +155,7 @@ void begin() {
   ESP_ERROR_CHECK(ledc_channel_config(&channel));
 #endif
   s_blReady = true;
-  setBrightness(100);
+  setBrightness(BRIGHT_MIN);
 }
 
 void setBrightness(uint8_t percent) {
@@ -202,25 +216,29 @@ void present(bool force) {
   const auto* pixels = static_cast<const uint16_t*>(s_canvas.getBuffer());
   // Sprite RGB565 storage is already byte-swapped. Typed pixels preserve this
   // representation without relying on the LCD's mutable setSwapBytes setting.
+  RenderMath::Span spans[8];
   s_lcd.startWrite();
   for (int y = 0; y < SCR_H; y += STRIP_H) {
-    const auto span = RenderMath::changedSpan(pixels + y * SCR_W,
-        s_previous + y * SCR_W, SCR_W, STRIP_H, s_invalid || s_videoMode);
-    const int left = span.left, right = span.right;
-    if (right < left) continue;
-    int width = right - left + 1;
-    auto* transfer = s_transfer + staging * SCR_W * STRIP_H;
-    for (int row = 0; row < STRIP_H; ++row) {
-      int offset = (y + row) * SCR_W + left;
-      memcpy(transfer + row * width, pixels + offset, width * 2);
-      if (!s_videoMode) memcpy(s_previous + offset, pixels + offset, width * 2);
+    const int span_count = RenderMath::changedSpans(pixels + y * SCR_W,
+        s_previous + y * SCR_W, SCR_W, STRIP_H, s_invalid || s_videoMode,
+        spans, static_cast<int>(sizeof(spans) / sizeof(spans[0])));
+    for (int i = 0; i < span_count; ++i) {
+      const int left = spans[i].left, right = spans[i].right;
+      if (right < left) continue;
+      int width = right - left + 1;
+      auto* transfer = s_transfer + staging * SCR_W * STRIP_H;
+      for (int row = 0; row < STRIP_H; ++row) {
+        int offset = (y + row) * SCR_W + left;
+        memcpy(transfer + row * width, pixels + offset, width * 2);
+        if (!s_videoMode) memcpy(s_previous + offset, pixels + offset, width * 2);
+      }
+      // Prepare the alternate buffer while the previous transfer is in flight.
+      s_lcd.waitDMA();
+      s_lcd.pushImageDMA(left, y, width, STRIP_H,
+                      reinterpret_cast<const lgfx::swap565_t*>(transfer));
+      staging ^= 1;
+      bytes += width * STRIP_H * 2;
     }
-    // Prepare the alternate buffer while the previous transfer is in flight.
-    s_lcd.waitDMA();
-    s_lcd.pushImageDMA(left, y, width, STRIP_H,
-                    reinterpret_cast<const lgfx::swap565_t*>(transfer));
-    staging ^= 1;
-    bytes += width * STRIP_H * 2;
   }
   s_lcd.waitDMA();
   s_lcd.endWrite();

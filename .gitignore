@@ -38,6 +38,9 @@ Netlist_*.enet
 /.workbuddy/
 /suno-catcher/
 
+# 语音 API 探针产物（PCM/WAV、root_ca.pem、summary json）与其它 tools 临时输出
+/tools/out/
+
 /tmp-compare/
 /out-fill/
 /out-fill-logs/

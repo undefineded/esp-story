@@ -1,6 +1,6 @@
 # 小小故事盒
 
-基于 ESP32-S3 和原生 ESP-IDF 的儿童音乐、故事与视频播放器。设备使用 320×240 ST7789 屏幕、TF 卡、I2S 功放、旋钮和按键；主页提供音乐、故事、视频、设置四个入口。
+基于 ESP32-S3 和原生 ESP-IDF 的儿童音乐、故事与视频播放器。设备使用 320×240 ST7789 屏幕、TF 卡、I2S 功放和 8 键按键（上/下/左/右、OK、HOME、音量−/音量+）；主页提供音乐、故事、视频、设置四个入口（启用 `CONFIG_STORYBOX_AI` 后增加第 5 格「语音」，长按 OK 也可进入）。
 
 本分支的固件入口是 `main/app_main.cpp`，业务实现在 `components/`。仓库中的部分 `src/*.cpp`、PlatformIO 配置和旧工具保留作 Arduino 历史实现或被 IDF 组件复用；它们不代表当前播放器架构。
 
@@ -11,6 +11,7 @@
 - 音乐：扫描 `/music` 下的 MP3，按分类浏览、播放和调节音量/EQ。
 - 故事：扫描 `/story` 下的音频故事和带 LRC 时间轴的图文故事，按进度显示 JPEG 插画。
 - 视频：乐鑫 `esp_player` 播放 `/video` 下 320×240 MJPEG AVI，音频使用同一 AVI 内嵌 MP3。支持暂停、切换、返回和播放结束后重播。旧 QOI AVI、外挂音轨与 MP4/H.264 不可直接使用。
+- 语音（可选编译 `CONFIG_STORYBOX_AI`，默认关闭）：设备直连 DeepSeek 官方 API（ASR/LLM `deepseek-flash` 关 thinking / TTS `stella`），API Key 只写不读回地存 AT24C512C（`SBAI` 双槽），USB/BLE `ai` 路由配置（`tools/set_ai_key.py`）；本地意图直接点播音乐/故事/视频并进入播放器，童锁/超时/就寝等只播本地固定提示音。实现与限制见 [语音实现说明](docs/voice-assistant-implementation.md)。
 - 设备：NimBLE 控制、家长限制、设置、FRAM 持久化、Wi-Fi 和省电功能按编译配置和硬件条件启用。设置内的「资源占用」页只读显示内部 RAM / PSRAM / Flash 的已用量、余量、最大连续块与历史最低点，口径与 USB `sys stats` 一致。
 - USB 与桌面端：产品 USB 配置使用 SBX4 协议，提供文件列表、会话、上传和下载等能力；不要假定旧版桌面端的全部文件操作均已迁移。PN532 原生服务提供状态、轮询、原始页/块读取、NDEF/原始写入及卡片与写卡进度事件，物理接线和实卡兼容性仍需上板确认。
 
@@ -26,7 +27,7 @@
 | TF 卡 SDMMC | CLK 12、CMD 11、DAT0/1/2/3 = 13/14/38/10（默认 1-bit） |
 | I2S 功放 | BCLK 16、LRC 17、DOUT 18，SD_MODE 15 |
 | 麦克风 ICS-43434 | 共用 BCLK/WS，数据 47 |
-| 按键 | TCA8418 @0x34：UP/DOWN/LEFT/RIGHT/OK + MINUS/HOME/ADD |
+| 按键 | TCA8418 @0x34，8 键：音量− / HOME / 音量+ + 上 / 左 / OK / 右 / 下 |
 | 电源域 / 唤醒 | 外设 3V3 使能 42；SW8 唤醒 21 |
 | NFC / I2C | PN532 IRQ 39、RSTPD 48；SDA 1、SCL 2 |
 
@@ -52,6 +53,8 @@ idf.py -B build-rev20261126 -D SDKCONFIG=build-rev20261126/sdkconfig \
 ```
 
 将 `PORT` 换成实际串口，例如 Linux 的 `/dev/ttyACM0` 或 Windows 的 `COM7`。默认配置使用 `sdkconfig.defaults` 和 `partitions.csv`；已有 `sdkconfig` 不会因为 defaults 更新而自动重置。
+
+启用语音功能时在 defaults 中追加 `sdkconfig.voice`（`CONFIG_STORYBOX_AI=y`，并会占用约 1 MB Flash 存放内嵌固定提示音；legacy 板请勿启用）。
 
 需要 USB 文件传输、OTA 和深睡时，使用独立构建目录。当前 OTA 双槽每槽 6 MiB（镜像约 2.6 MiB），另有 3.9 MiB `assets` 分区预留，尚未挂载：
 
@@ -129,5 +132,6 @@ bash tools/test_video_conversion.sh
 - [视频打不开与内部 RAM 排查记录](docs/video-ram-bugfix-log.md)：列表卡顿、`渲染资源不足` 的内存根因、回归溯源与可复用的排查方法
 - [显示刷新](docs/display-refresh.md)、[主页与插画资源](docs/home-design.md)、[媒体索引](docs/media-index.md)
 - [USB 文件传输](docs/file-transfer-refactor.md)、[PN532 与桌面端](docs/pn532-i2c.md)
+- [语音唤醒对话实现说明](docs/voice-assistant-implementation.md)、[语音 API 实测笔记](docs/voice-api-notes.md)、[语音改动记录](docs/changes/2026-12-29-voice-assistant.md)
 - [真机验收清单](docs/idf-hardware-acceptance.md)、[验收记录](docs/idf-acceptance-log.md)
 - [文档索引与历史记录](docs/README.md)

@@ -208,15 +208,17 @@ public:
     void handle(const Event& event) override {
         const auto total = list_.count();
         if (!total) {
-            if (event.key == Key::SetLong || event.key == Key::OkDouble) goHome();
+            if (event.key == Key::SetLong || event.key == Key::OkDouble ||
+                event.key == Key::Home || event.key == Key::HomeLong) goHome();
             return;
         }
-        if (event.delta) {
-            list_.step(event.delta);
+        const int step = navStep(event);
+        if (step) {
+            list_.step(step);
             return;
         }
         switch (event.key) {
-            case Key::Next: list_.step(1); break;
+            case Key::Next: list_.step(1); break;  // legacy board
             case Key::Prev: list_.step(-1); break;
             case Key::Ok:
             case Key::Set:
@@ -230,6 +232,8 @@ public:
                 if (!folder_.empty()) leaveFolder();
                 else goHome();
                 break;
+            case Key::Home:
+            case Key::HomeLong:
             case Key::SetLong:
                 goHome();
                 break;
@@ -281,7 +285,7 @@ public:
         g.setFont(Fonts::body());
         g.setTextColor(c.text, c.paper);
         const char* hint = !total ? "/video 下没有 AVI 文件"
-                           : folder_.empty() ? "OK进入分类  长按SET回主页"
+                           : folder_.empty() ? "OK进入分类  HOME回主页"
                                          : "OK播放  长按OK返回分类";
         g.drawCenterString(hint, 160, 212);
     }
@@ -338,6 +342,19 @@ private:
 
     void openVideo(std::size_t index);
     Video::LibraryCache cache_;
+public:
+    // Used by the voice intent path to resolve video titles without opening
+    // this page first; refreshes the cache when the card revision changed.
+    Video::CatalogPtr intentCatalog(Storage::AccessGate& gate) {
+        if (cache_.refresh(gate, Storage::SdVolume::root)) {
+            catalog_ = cache_.snapshot();
+        } else if (!catalog_) {
+            catalog_ = cache_.snapshot();
+        }
+        return catalog_;
+    }
+
+private:
     Video::CatalogPtr catalog_;
     UI::VirtualList list_;
     std::string folder_;
@@ -449,9 +466,10 @@ public:
 
     void handle(const Event& event) override {
         last_action_ms_ = nowMs();
-        const int volume = event.delta + event.volume;
-        if (volume) {
-            stepVolume(volume);
+        // Encoder board: rotation is volume. 8-key board: MINUS/ADD are handled
+        // globally in app.cpp and delta is always zero.
+        if (event.delta) {
+            stepVolume(event.delta);
             volume_until_ms_ = last_action_ms_;
             invalidate();
             return;
@@ -460,21 +478,27 @@ public:
             case Key::Ok:
                 togglePause();
                 break;
-            case Key::NextLong:
+            case Key::NextLong:  // legacy board
             case Key::OkLong:
                 close();
                 popPage();
                 break;
+            case Key::Home:
+            case Key::HomeLong:
             case Key::SetLong:
                 close();
                 goHome();
                 break;
-            case Key::Next:
+            case Key::Right:
+            case Key::Left:
+            case Key::Next:  // legacy board
             case Key::Prev: {
+                if ((event.key == Key::Right || event.key == Key::Left) && event.repeat) break;
                 if (!catalog_ || catalog_->entries.empty()) break;
                 const int count = static_cast<int>(catalog_->entries.size());
+                const int direction = (event.key == Key::Right || event.key == Key::Next) ? 1 : -1;
                 index_ = static_cast<std::size_t>(
-                    wrap(static_cast<int>(index_) + (event.key == Key::Next ? 1 : -1), count));
+                    wrap(static_cast<int>(index_) + direction, count));
                 enter();
                 break;
             }
@@ -774,6 +798,26 @@ void VideoListPage::openVideo(std::size_t index) {
 }
 
 }  // namespace
+
+Video::CatalogPtr refreshVideoCatalog() {
+    if (!ctx().sd_mounted) return nullptr;
+    Video::CatalogPtr snapshot = videoListInstance().intentCatalog(storageGate());
+    return snapshot;
+}
+
+bool openVideoAt(std::size_t index, Video::CatalogPtr catalog) {
+    if (!catalog || index >= catalog->entries.size()) return false;
+    Page* top = currentPage();
+    videoPlayerInstance().setVideo(index, std::move(catalog));
+    if (top && std::strcmp(top->id(), "video-player") == 0) {
+        // Already on the (singleton) video player: restart in place instead of
+        // pushing the same page object twice onto the stack.
+        videoPlayerInstance().enter();
+        return true;
+    }
+    pushPage(createVideoPlayerPage());
+    return true;
+}
 
 Page* createVideoListPage() { return &videoListInstance(); }
 Page* createVideoPlayerPage() { return &videoPlayerInstance(); }

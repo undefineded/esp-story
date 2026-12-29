@@ -17,8 +17,8 @@
 namespace App {
 namespace {
 
-// 11 = 显示绑定码, 12 = 资源占用.
-constexpr int kItemCount = 12;
+// 11 = 显示绑定码, 12 = AI 密钥, 13 = 语音开关, 14 = 资源占用.
+constexpr int kItemCount = 14;
 constexpr int kVisibleRows = 4;
 constexpr int kRowY = 34;
 constexpr int kRowHeight = 44;
@@ -99,12 +99,25 @@ public:
     }
 
     void handle(const Event& event) override {
-        if (event.delta) {
+        if (event.delta) {  // legacy encoder board: rotate to adjust the value
             adjust(event.delta > 0 ? 1 : -1);
             return;
         }
+        if (event.key == Key::Down) {
+            selected_ = (selected_ + 1) % kItemCount;
+            return;
+        }
+        if (event.key == Key::Up) {
+            selected_ = (selected_ + kItemCount - 1) % kItemCount;
+            return;
+        }
+        const int step = adjustStep(event);  // new keypad: left/right adjust value
+        if (step) {
+            adjust(step);
+            return;
+        }
         switch (event.key) {
-            case Key::Next:
+            case Key::Next:  // legacy board row keys
                 selected_ = (selected_ + 1) % kItemCount;
                 break;
             case Key::Prev:
@@ -116,6 +129,8 @@ public:
             case Key::OkDouble:
                 close();
                 return;
+            case Key::Home:
+            case Key::HomeLong:
             case Key::SetLong:
                 close(true);
                 return;
@@ -179,6 +194,12 @@ public:
                 case 10:
                     drawRow(g, y, "显示绑定码", "单击查看", is_selected, -1);
                     break;
+                case 11:
+                    drawRow(g, y, "AI 密钥", voiceKeySummary(), is_selected, -1);
+                    break;
+                case 12:
+                    drawRow(g, y, "语音功能", voiceEnabledFlag() ? "开" : "关", is_selected, -1);
+                    break;
                 default:
                     drawRow(g, y, "资源占用", "RAM PSRAM Flash", is_selected, -1);
                     break;
@@ -194,7 +215,7 @@ public:
 
         g.setFont(Fonts::body());
         g.setTextColor(c.text, c.paper);
-        g.drawCenterString("旋钮调整  双击OK保存回主页", 160, 220);
+        g.drawCenterString("上下选择  左右调整  HOME回主页", 160, 220);
     }
 
 private:
@@ -279,7 +300,19 @@ private:
             }
             case 9: openParentalSettings(); break;
             case 10: openBindCode(); break;
-            case 11: pushPage(createResourcePage()); break;
+            case 11:
+                notify(voiceConfigured() ? "AI 密钥已配置（只写不读回）" : "AI 密钥未配置，请用 USB/BLE 写入");
+                break;
+            case 12: {
+                const bool next = !voiceEnabledFlag();
+                if (voiceSetEnabled(next)) {
+                    notify(next ? "语音功能已开启" : "语音功能已关闭");
+                } else {
+                    notify("保存失败：EEPROM 不可用");
+                }
+                break;
+            }
+            case 13: pushPage(createResourcePage()); break;
             default: break;
         }
     }
@@ -312,6 +345,8 @@ public:
             case Key::OkDouble:
                 popPage();
                 break;
+            case Key::Home:
+            case Key::HomeLong:
             case Key::SetLong:
                 goHome();
                 break;
@@ -365,7 +400,7 @@ public:
         g.setTextColor(c.text, c.paper);
         g.drawCenterString(parentalBound() ? "已绑定家长账号" : "尚未绑定", 160, 168);
         g.setFont(Fonts::small());
-        g.drawCenterString("长按 OK 返回", 160, 214);
+        g.drawCenterString("长按OK返回  HOME回主页", 160, 214);
     }
 };
 
@@ -433,6 +468,10 @@ public:
     void handle(const Event& event) override {
         switch (event.key) {
             case Key::Ok:
+            case Key::Up:
+            case Key::Down:
+            case Key::Left:
+            case Key::Right:
             case Key::Next:
             case Key::Prev:
                 last_ms_ = 0;  // force a fresh read on the next tick
@@ -441,6 +480,8 @@ public:
             case Key::OkDouble:
                 popPage();
                 break;
+            case Key::Home:
+            case Key::HomeLong:
             case Key::SetLong:
                 goHome();
                 break;
@@ -510,7 +551,7 @@ public:
 
         g.setFont(Fonts::small());
         g.setTextColor(Theme::rgb(0x647b79), c.paper);
-        g.drawCenterString("每秒刷新  长按 OK 返回", 160, 226);
+        g.drawCenterString("每秒刷新  长按OK返回", 160, 226);
     }
 
 private:

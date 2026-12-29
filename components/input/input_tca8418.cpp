@@ -1,17 +1,18 @@
 // Input backend for the 2026-11-26 board: eight keys behind a TCA8418.
 //
-// The product UI still speaks the encoder-era vocabulary (OK / NEXT / PREV /
-// SET plus a rotation delta), so this file maps the new keypad onto it:
+// Physical keypad layout (see the PCB and docs/hardware/rev20261126-pinmap.md):
 //
-//   UP / DOWN    -> encoderSteps()  (+1 down, -1 up)   list navigation
-//   MINUS / ADD  -> volumeSteps()                       dedicated volume keys
-//   OK           -> okEvent()       click / double / long
-//   LEFT / RIGHT -> prevEvent() / nextEvent()           short and long
-//   HOME         -> encEvent()      short = back/home, long = stop
+//   [音量-] [HOME] [音量+]
+//           [ ↑ ]
+//     [ ← ] [ OK ] [ → ]
+//           [ ↓ ]
 //
-// Keeping the mapping here means pages do not change; the only page-side
-// adjustment is that the three player pages add volumeSteps() to their volume
-// handling.
+// The direction keys drive the UI 1:1: Up/Down/Left/Right are reported as
+// explicit key events (with hold-to-repeat), OK as click/double/long, HOME as
+// a dedicated home key, and MINUS/ADD as volume keys. The old encoder-era
+// Input::nextEvent/prevEvent/encEvent/encoderSteps entry points stay at zero
+// on this board so the shared app layer can support both hardware revisions
+// without guessing which backend produced an event.
 #include "input.h"
 
 #include <cstdint>
@@ -40,15 +41,21 @@ constexpr uint32_t kDoubleClickMs = 350;
 constexpr uint32_t kRecoveryRetryMs = 2000;
 constexpr unsigned kFailureLogLimit = 3;
 
+// TCA8418 bit -> physical key on the assembled rev20261126 board.
+// The schematic net names say ROW1=RIGHT/ROW3=LEFT and COL0=MINUS/COL1=HOME/
+// COL2=ADD, but the fabricated board is wired differently. Two rounds of
+// device testing (2026-12-29) established the real layout:
+//   ROW0=DOWN ROW1=LEFT ROW2=OK ROW3=RIGHT ROW4=UP
+//   COL0=音量+ COL1=音量- COL2=HOME
 enum KeyIndex : uint8_t {
-    kDown = 0,
-    kRight,
-    kOk,
-    kLeft,
-    kUp,
-    kMinus,
-    kHome,
-    kAdd,
+    kDown = 0,   // ROW0
+    kLeft = 1,   // ROW1
+    kOk = 2,     // ROW2
+    kRight = 3,  // ROW3
+    kUp = 4,     // ROW4
+    kAdd = 5,    // COL0
+    kMinus = 6,  // COL1
+    kHome = 7,   // COL2
     kKeyCount,
 };
 
@@ -250,21 +257,25 @@ int8_t okEvent() {
     return inputsSuppressed() ? 0 : event;
 }
 
-int stepKey(KeyIndex index, int direction) {
+// Direction/volume keys: 0 = idle, 1 = accepted press, 2 = auto-repeat.
+int8_t holdEvent(KeyIndex index) {
     uint8_t mask = 0;
     if (!refresh(mask)) return 0;
     const uint32_t now = millis();
     KeyState& key = s_keys[index];
     const uint8_t edges = updateKey(index, bitSet(mask, index), now);
-    int steps = 0;
-    if (edges & 1) steps += direction;
+    if (edges & 1) return 1;
     if (key.stable && now - key.downMs >= kRepeatDelayMs &&
         now - key.repeatMs >= kRepeatPeriodMs) {
         key.repeatMs = now;
-        steps += direction;
         touch(now);
+        return 2;
     }
-    return steps;
+    return 0;
+}
+
+int8_t dirEvent(KeyIndex index) {
+    return inputsSuppressed() ? 0 : holdEvent(index);
 }
 
 }  // namespace
@@ -293,24 +304,26 @@ void begin() {
                  static_cast<unsigned>(kRecoveryRetryMs));
         return;
     }
-    ESP_LOGI(kTag, "keys: UP/DOWN=nav MINUS/ADD=volume OK=select LEFT/RIGHT=prev/next HOME=back");
+    ESP_LOGI(kTag, "keys: 上/下/左/右=方向 OK=确定 HOME=主页 音量-/+=音量");
 }
 
-int8_t nextEvent() { return navEvent(kRight); }
-int8_t prevEvent() { return navEvent(kLeft); }
-int8_t encEvent() { return navEvent(kHome); }
+int8_t nextEvent() { return 0; }
+int8_t prevEvent() { return 0; }
+int8_t encEvent() { return 0; }
 int8_t okEvent() { return ::okEvent(); }
 
-int encoderSteps() {
-    const int steps = stepKey(kUp, -1) + stepKey(kDown, 1);
-    if (inputsSuppressed()) return 0;
-    return steps;
-}
+int8_t upEvent() { return dirEvent(kUp); }
+int8_t downEvent() { return dirEvent(kDown); }
+int8_t leftEvent() { return dirEvent(kLeft); }
+int8_t rightEvent() { return dirEvent(kRight); }
+int8_t homeEvent() { return navEvent(kHome); }
+
+int encoderSteps() { return 0; }
 
 int volumeSteps() {
-    const int steps = stepKey(kMinus, -1) + stepKey(kAdd, 1);
-    if (inputsSuppressed()) return 0;
-    return steps;
+    const int8_t add = dirEvent(kAdd);
+    const int8_t minus = dirEvent(kMinus);
+    return (add ? 1 : 0) - (minus ? 1 : 0);
 }
 
 // Screen-off loop: consume every key so long-press timers stay in sync and only

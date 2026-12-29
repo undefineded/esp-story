@@ -537,6 +537,9 @@ Ble::Hooks makeBleHooks() {
     hooks.toggle_favorite = bleToggleFavorite;
     hooks.delete_music = bleDeleteMusic;
     hooks.catalog_rev = bleCatalogRev;
+    hooks.ai_request = [](void*, const cJSON* request, cJSON* data) {
+        return voiceAppHandleRequest(request, data);
+    };
     return hooks;
 }
 
@@ -1159,6 +1162,21 @@ bool hostRoute(void*, cJSON* request, const char* command, const char* action, c
         *error = "BAD_ACT";
         return true;
     }
+    if (std::strcmp(command, "ai") == 0) {
+        cJSON_AddStringToObject(response, "cmd", "ai");
+        cJSON_AddStringToObject(response, "act", action ? action : "");
+        if (!action) {
+            *error = "BAD_ACT";
+            return true;
+        }
+        cJSON* data = cJSON_AddObjectToObject(response, "data");
+        const char* rejection = voiceAppHandleRequest(request, data);
+        if (rejection) {
+            cJSON_Delete(cJSON_DetachItemFromObject(response, "data"));
+            *error = rejection;
+        }
+        return true;
+    }
     return false;
 }
 
@@ -1267,6 +1285,7 @@ void playNfcResource(const char* path) {
 }
 
 void handleNfcCardEvent(const Nfc::Card& card) {
+    if (voiceSessionActive() || voicePromptActive()) return;  // voice owns audio
     if (!nfcAutoPlayAllowed()) return;
     char uri[384];
     if (!Nfc::ndefUri(card, uri, sizeof(uri))) return;
@@ -1292,6 +1311,12 @@ void handleBleCommands() {
     Ble::Command command;
     for (int i = 0; i < 4; ++i) {
         if (!Ble::takeCommand(command)) break;
+        // Voice sessions own the audio path; playback commands from the phone
+        // are ignored until the session returns to idle.
+        if ((voiceSessionActive() || voicePromptActive()) && command.action != Ble::Action::Volume) {
+            ESP_LOGI(kTag, "BLE action ignored while voice active");
+            continue;
+        }
         switch (command.action) {
             case Ble::Action::Volume:
                 setVolume(command.value);
@@ -1308,14 +1333,14 @@ void handleBleCommands() {
                 break;
             case Ble::Action::Next:
                 if (Video::active() && s_depth) {
-                    s_stack[s_depth - 1]->handle(Event{Key::Next, 0});
+                    s_stack[s_depth - 1]->handle(Event{Key::Right, 0});
                     break;
                 }
                 if (g_playlist.move(1)) playCurrent(true);
                 break;
             case Ble::Action::Prev:
                 if (Video::active() && s_depth) {
-                    s_stack[s_depth - 1]->handle(Event{Key::Prev, 0});
+                    s_stack[s_depth - 1]->handle(Event{Key::Left, 0});
                     break;
                 }
                 if (g_playlist.move(-1)) playCurrent(true);
@@ -1395,15 +1420,27 @@ void sampleInput(Event& event) {
     const int steps = Input::encoderSteps();
     const int volume = Input::volumeSteps();
     const auto ok = Input::okEvent();
+    const auto up = Input::upEvent();
+    const auto down = Input::downEvent();
+    const auto left = Input::leftEvent();
+    const auto right = Input::rightEvent();
+    const auto home = Input::homeEvent();
     const auto next = Input::nextEvent();
     const auto prev = Input::prevEvent();
     const auto set = Input::encEvent();
 
+    event = Event{};
     event.delta = steps;
     event.volume = volume;
     if (ok == 1) event.key = Key::Ok;
     else if (ok == 2) event.key = Key::OkDouble;
     else if (ok == 3) event.key = Key::OkLong;
+    else if (up) { event.key = Key::Up; event.repeat = up == 2; }
+    else if (down) { event.key = Key::Down; event.repeat = down == 2; }
+    else if (left) { event.key = Key::Left; event.repeat = left == 2; }
+    else if (right) { event.key = Key::Right; event.repeat = right == 2; }
+    else if (home == 1) event.key = Key::Home;
+    else if (home == 2) event.key = Key::HomeLong;
     else if (next == 1) event.key = Key::Next;
     else if (next == 2) event.key = Key::NextLong;
     else if (prev == 1) event.key = Key::Prev;
@@ -1570,6 +1607,8 @@ void run() {
     s_context.sd_mounted = g_volume.mount() == ESP_OK;
     ESP_LOGI(kTag, "SD mount: %s", s_context.sd_mounted ? "ok" : "unavailable");
 
+    voiceAppInit();
+
 #if CONFIG_STORYBOX_USB_PROTOCOL
     if (s_context.sd_mounted) {
         // Writable reader: the desktop file manager can list and upload into
@@ -1585,9 +1624,9 @@ void run() {
         }
     }
 #if CONFIG_STORYBOX_NFC
-    constexpr const char* kHostFeature = "nfc,nfc.ndef,nfc.raw,nfc.write-verify,media";
+    constexpr const char* kHostFeature = "nfc,nfc.ndef,nfc.raw,nfc.write-verify,media,ai";
 #else
-    constexpr const char* kHostFeature = "media";
+    constexpr const char* kHostFeature = voiceAvailable() ? "media,ai" : "media";
 #endif
     if (!Host::attachRoutes(hostRoute, nullptr, kHostFeature)) {
         ESP_LOGW(kTag, "USB route already registered");
@@ -1688,7 +1727,8 @@ void run() {
 
         // Child lock is a parental flag, not an input state: apply it before
         // sampling so a remote change takes effect on the next loop. When it is
-        // active the only accepted gesture is the local OK+NEXT unlock combo.
+        // active the only accepted gesture is the local OK+RIGHT (new keypad)
+        // or OK+NEXT (encoder board) unlock combo.
         const bool child_lock = s_parental_ready && s_policy.childLocked();
         if (child_lock != s_context.child_locked) {
             s_context.child_locked = child_lock;
@@ -1705,7 +1745,17 @@ void run() {
         sampleInput(event);
         if (!event.empty() && !Power::screenOff()) {
             Page* page = s_stack[s_depth - 1];
-            page->handle(event);
+            // Volume +/- are global on the new keypad: they must not depend on
+            // which page happens to be open.
+            if (event.volume) {
+                stepVolume(event.volume);
+                char level[24];
+                std::snprintf(level, sizeof(level), "音量 %d", ctx().volume);
+                notify(level, 900);
+                event.volume = 0;
+                page->invalidate();
+            }
+            if (!event.empty()) page->handle(event);
             page->invalidate();
         }
 
@@ -1716,6 +1766,9 @@ void run() {
             s_stack[s_depth - 1]->invalidate();
         }
 
+        // Voice controller: gate snapshot, tool mailbox, outcomes/navigation.
+        voiceAppLoop(now);
+
         Page* page = s_stack[s_depth - 1];
         page->tick(now);
 
@@ -1723,7 +1776,7 @@ void run() {
         // bedtime window or remote lock becomes active while audio is running.
         const auto playback_state = g_playback.snapshot().state;
         const bool playing = playback_state == Audio::PlaybackState::Playing;
-        parentalTick(playing || s_video_active);
+        parentalTick(playing || s_video_active || voiceSessionActive());
         if (s_parental_ready && !playbackAllowed() &&
             (playing || playback_state == Audio::PlaybackState::Paused)) {
             stopPlayback();
@@ -1790,6 +1843,7 @@ void run() {
         // recent RX traffic (commands from the mini program) keeps it awake.
         power_inputs.host_active = Ble::connected() &&
                                    (now - Ble::lastActivityMs()) < 15000u;
+        power_inputs.voice_active = voiceSessionActive() || voicePromptActive();
 #if CONFIG_STORYBOX_USB_PROTOCOL
         // The USB workbench sends a heartbeat every 5 s. Keep the device awake
         // while it is being used; close the app and the 3-minute idle sleep can
@@ -2239,6 +2293,8 @@ const char* minutesLabel(uint8_t minutes) {
         default: return "30 分钟";
     }
 }
+
+Page* currentPage() { return s_depth ? s_stack[s_depth - 1] : nullptr; }
 
 void pushPage(Page* page) {
     if (!page || s_depth >= kMaxDepth) return;

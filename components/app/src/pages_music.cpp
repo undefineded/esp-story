@@ -111,17 +111,24 @@ public:
 
     void handle(const Event& event) override {
         const int count = entryCount();
-        if (event.delta) {
-            selected_ = wrap(selected_ + event.delta, count);
+        const int step = navStep(event);
+        if (step) {
+            selected_ = wrap(selected_ + step, count);
             return;
         }
         switch (event.key) {
-            case Key::Next: selected_ = wrap(selected_ + 1, count); break;
+            case Key::Next: selected_ = wrap(selected_ + 1, count); break;  // legacy board
             case Key::Prev: selected_ = wrap(selected_ - 1, count); break;
             case Key::Ok:
-            case Key::Set: openSelection(); break;
+            case Key::Set:
+                openSelection();
+                break;
+            case Key::Home:
+            case Key::HomeLong:
             case Key::SetLong:
-            case Key::OkDouble: goHome(); break;
+            case Key::OkDouble:
+                goHome();
+                break;
             default: break;
         }
     }
@@ -171,7 +178,7 @@ public:
             g.drawRightString(suffix, 296, y + 14);
         }
 
-        drawCaption(g, "OK播放  长按SET回主页");
+        drawCaption(g, "OK进入  HOME回主页");
     }
 
 private:
@@ -262,15 +269,17 @@ public:
     void handle(const Event& event) override {
         const int count = static_cast<int>(playlist().size());
         if (!count) {
-            if (event.key == Key::SetLong || event.key == Key::OkDouble) goHome();
+            if (event.key == Key::SetLong || event.key == Key::OkDouble ||
+                event.key == Key::Home || event.key == Key::HomeLong) goHome();
             return;
         }
-        if (event.delta) {
-            selected_ = wrap(selected_ + event.delta, count);
+        const int step = navStep(event);
+        if (step) {
+            selected_ = wrap(selected_ + step, count);
             return;
         }
         switch (event.key) {
-            case Key::Next: selected_ = wrap(selected_ + 1, count); break;
+            case Key::Next: selected_ = wrap(selected_ + 1, count); break;  // legacy board
             case Key::Prev: selected_ = wrap(selected_ - 1, count); break;
             case Key::Ok:
             case Key::Set: {
@@ -289,6 +298,8 @@ public:
             case Key::OkLong:
                 toggleFavorite();
                 break;
+            case Key::Home:
+            case Key::HomeLong:
             case Key::SetLong:
                 goHome();
                 break;
@@ -335,7 +346,7 @@ public:
             }
         }
 
-        drawCaption(g, "OK播放 长按收藏 长按SET回主页");
+        drawCaption(g, "OK播放  长按OK收藏  HOME回主页");
     }
 
 private:
@@ -380,35 +391,43 @@ public:
     }
 
     void handle(const Event& event) override {
-        // The encoder board reports turns as delta; the new board also has
-        // dedicated MINUS/ADD keys, so both feed volume here.
-        const int volume = event.delta + event.volume;
-        if (volume) {
-            stepVolume(volume);
+        // Encoder board has no volume keys: rotation adjusts volume here.
+        // On the 8-key board volume comes from the global MINUS/ADD handler and
+        // delta is always zero.
+        if (event.delta) {
+            stepVolume(event.delta);
             return;
         }
         const bool playing = playback().snapshot().state == Audio::PlaybackState::Playing;
         switch (event.key) {
             case Key::Ok:
-            case Key::Set:
+            case Key::Set:  // legacy board: encoder push toggles playback
                 pausePlayback(playing);
                 break;
-            case Key::Next:
+            case Key::Right:
+                if (!event.repeat && playlist().move(1)) playCurrent(true);
+                break;
+            case Key::Left:
+                if (!event.repeat && playlist().move(-1)) playCurrent(true);
+                break;
+            case Key::Next:  // legacy board
                 if (playlist().move(1)) playCurrent(true);
                 break;
             case Key::Prev:
                 if (playlist().move(-1)) playCurrent(true);
                 break;
-            case Key::NextLong:
+            case Key::NextLong:  // legacy board: open track list
                 pushPage(createTrackListPage());
                 break;
-            // Long PREV and long OK stop and return to the category list, as in
-            // the Arduino player. The player always sits directly above it.
+            // Long OK stops and returns to the category list, as in the
+            // Arduino player. The player always sits directly above it.
             case Key::PrevLong:
             case Key::OkLong:
                 stopPlayback();
                 popPage();
                 break;
+            case Key::Home:
+            case Key::HomeLong:
             case Key::SetLong:
                 goHome();
                 break;

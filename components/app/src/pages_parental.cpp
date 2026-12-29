@@ -78,8 +78,8 @@ void drawTopBar(lgfx::LGFXBase& g, const char* title) {
     g.drawRightString(title, 310, 7);
 }
 
-// Four..six digit enter. The dial changes the current digit, OK appends it and
-// advances, SET short deletes, OK long submits.
+// Four..six digit enter. The arrow keys change the current digit, OK appends it
+// and advances, HOME short deletes, OK long submits, HOME long cancels.
 class PinEntryPage final : public Page {
 public:
     const char* id() const override { return "pin"; }
@@ -95,8 +95,16 @@ public:
     void enter() override { invalidate(); }
 
     void handle(const Event& event) override {
-        if (event.delta) {
+        if (event.delta) {  // legacy encoder board: rotate to change the digit
             digit_ = (digit_ + event.delta % 10 + 10) % 10;
+            invalidate();
+            return;
+        }
+        int step = 0;
+        if (event.key == Key::Right || event.key == Key::Up) step = 1;
+        else if (event.key == Key::Left || event.key == Key::Down) step = -1;
+        if (step) {
+            digit_ = (digit_ + step + 10) % 10;
             invalidate();
             return;
         }
@@ -112,10 +120,12 @@ public:
                 submit();
                 break;
             case Key::Set:
+            case Key::Home:  // HOME short deletes the previous digit, like SET did
                 if (length_ > 0) --length_;
                 invalidate();
                 break;
             case Key::SetLong:
+            case Key::HomeLong:
             case Key::OkDouble:
                 popPage();
                 break;
@@ -153,8 +163,8 @@ public:
         if (message_[0]) {
             g.drawCenterString(message_, 160, 168);
         } else {
-            g.drawCenterString("旋钮改数字  OK 输入一位  SET 删除", 160, 168);
-            g.drawCenterString("长按 OK 确认  长按 SET 取消", 160, 188);
+            g.drawCenterString("左右改数字  OK输入  HOME删除", 160, 168);
+            g.drawCenterString("长按OK确认  长按HOME取消", 160, 188);
         }
     }
 
@@ -205,18 +215,37 @@ public:
     }
 
     void handle(const Event& event) override {
-        if (event.delta) {
+        if (event.delta) {  // legacy encoder board: rotate to adjust the selected value
             adjust(event.delta > 0 ? 1 : -1);
             return;
         }
+        if (event.key == Key::Down) {
+            selected_ = (selected_ + 1) % kParentalItems;
+            invalidate();
+            return;
+        }
+        if (event.key == Key::Up) {
+            selected_ = (selected_ + kParentalItems - 1) % kParentalItems;
+            invalidate();
+            return;
+        }
+        const int step = adjustStep(event);  // new keypad: left/right adjust value
+        if (step) {
+            adjust(step);
+            return;
+        }
         switch (event.key) {
-            case Key::Next: selected_ = (selected_ + 1) % kParentalItems; break;
+            case Key::Next: selected_ = (selected_ + 1) % kParentalItems; break;  // legacy board
             case Key::Prev: selected_ = (selected_ + kParentalItems - 1) % kParentalItems; break;
             case Key::Ok: activate(); break;
             case Key::OkDouble:
             case Key::SetLong:
             case Key::OkLong:
                 popPage();
+                break;
+            case Key::Home:
+            case Key::HomeLong:
+                goHome();
                 break;
             default:
                 break;
@@ -256,9 +285,9 @@ public:
                 case 5:
                     drawRow(g, y, "远程锁", (record_.flags & Persistence::kParentalRemote) ? "开" : "关", selected);
                     break;
-                case 6: drawRow(g, y, "修改密码", "单击设置", selected); break;
-                case 7: drawRow(g, y, "解绑", "单击解除", selected); break;
-                default: drawRow(g, y, "恢复默认", "单击恢复", selected); break;
+                case 6: drawRow(g, y, "修改密码", "按OK设置", selected); break;
+                case 7: drawRow(g, y, "解绑", "按OK解除", selected); break;
+                default: drawRow(g, y, "恢复默认", "按OK恢复", selected); break;
             }
         }
 
@@ -270,7 +299,7 @@ public:
 
         g.setFont(Fonts::body());
         g.setTextColor(c.text, c.paper);
-        g.drawCenterString("旋钮调整  双击 OK 返回", 160, 220);
+        g.drawCenterString("上下选择  左右调整  长按OK返回", 160, 220);
     }
 
 private:
